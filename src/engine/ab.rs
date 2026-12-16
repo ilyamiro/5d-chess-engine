@@ -4069,7 +4069,9 @@ impl AlphaBeta {
         let mut searched = 0usize;
         // Mate proof: the best reply's, and every searched reply's (see `proven`).
         let (mut best_proven, mut all_proven) = (false, true);
-        self.node_eval[ply] = if depth >= LMR_MIN_DEPTH && !pv { self.static_eval(s) } else { i32::MIN };
+        // (At PV nodes too: their children's hindsight extension and their grandchildren's
+        // `improving` read it. Never in check: that evaluation is noise.)
+        self.node_eval[ply] = if (depth >= LMR_MIN_DEPTH || pv) && known_check != Some(true) { self.static_eval(s) } else { i32::MIN };
         let mut cap = {
             let base = LMP.get(depth.max(0) as usize).copied().unwrap_or(usize::MAX / 8);
             // In check near the leaves, fewer evasions (as quiescence's distinct defences).
@@ -4130,7 +4132,16 @@ impl AlphaBeta {
         for (k, act) in remembered.into_iter().enumerate() {
             self.prev_keys[ply] = remembered_key(s, &act);
             self.note_prior(s, &act, ply, self.prev_keys[ply] != NO_KEY);
+            // A quiet action's history, for the child's RFP margin (as the move loop's `stat`).
+            // (Only with its boards in place, see `remembered_key`: a stale one may name others.)
+            let stat = if self.prev_keys[ply] != NO_KEY && !act.is_empty() && !Self::is_tactical(s, &act) {
+                let (black, cont) = (s.get_present().1, self.cont_rows(s, ply));
+                act.iter().map(|m| self.quiet_value(mover_victim(s, m).0, m, black, cont)).sum::<i32>() / act.len() as i32
+            } else {
+                0
+            };
             let Some(mark) = Self::make_checked(s, &act) else { continue };
+            self.parent_stat[ply + 1] = stat;
             let child_depth = depth - super::skill::travel_reduction(self.skill_level, &act) + self.sac_ext(s, &act, ply);
             // The TT action keeps the node's PV status; killers after it are null-window.
             let v = if k == 0 && tt_action.is_some() && !(excl_node && self.excluded.as_ref() == tt_action.as_ref()) {
@@ -4141,6 +4152,7 @@ impl AlphaBeta {
             } else {
                 self.search_child(s, mark, searched == 0, child_depth, ply, alpha, beta, pv)
             };
+            self.parent_stat[ply + 1] = 0;
             if self.aborted {
                 return 0;
             }
@@ -5745,6 +5757,8 @@ impl AlphaBeta {
         // In check now and at the previous move: a check sequence is under way (most losses end
         // in one), worth more time.
         let root_check = main && self.in_check(root);
+        // The root's evaluation, for `improving` two plies down.
+        self.node_eval[0] = if self.in_check(root) { i32::MIN } else { self.static_eval(root) };
         let check_streak = root_check && self.prev_root_check;
         if main {
             self.prev_root_check = root_check;

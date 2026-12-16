@@ -1,0 +1,20 @@
+{
+  "name": "c10_c2a_c5a",
+  "old": "bb7682e",
+  "games": 4000,
+  "shards": 40,
+  "tc": "tc 3+0.03",
+  "elo0": 0,
+  "elo1": 10,
+  "new_args": "",
+  "old_args": "",
+  "base": "self",
+  "book": "data/books/mixed_human.g",
+  "max_seconds": 1440,
+  "threads": 1,
+  "selfplay": false,
+  "book_plies": 10,
+  "book_margin": 1200,
+  "seed_base": 0,
+  "tc_new": ""
+}
