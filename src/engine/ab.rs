@@ -220,8 +220,6 @@ const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
-/// Timeline slope of the static eval's scale, per 100 (see `static_eval`).
-const TL_EVAL_SLOPE: i32 = 7;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
 const HISTORY_MAX: i32 = 16384;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
@@ -1477,19 +1475,7 @@ impl AlphaBeta {
         self.static_eval(s)
     }
 
-    /// The static evaluation in the root's timeline units: the same raw score is worth less
-    /// the more timelines there are (75% at 97 * (1 + 0.14 * (timelines - 1)),
-    /// engine::display_scale), so a position with more (fewer) timelines than the root is
-    /// scaled down (up) to compare with the rest of the tree at its real odds. Nodes with the
-    /// root's timeline count, and so every margin there, are unchanged.
     fn static_eval(&mut self, s: &State) -> i32 {
-        let v = self.static_eval_raw(s);
-        let (lo, hi) = s.get_lines_range();
-        let (t, r) = ((hi - lo).max(0), self.lines_at[0].max(0));
-        if t == r { v } else { (v * (100 + TL_EVAL_SLOPE * r) / (100 + TL_EVAL_SLOPE * t)).clamp(-EVAL_MAX, EVAL_MAX) }
-    }
-
-    fn static_eval_raw(&mut self, s: &State) -> i32 {
         let _prof = crate::misc::prof::scope(9);
         let key = s.hash();
         let i = self.known.slot(key);
