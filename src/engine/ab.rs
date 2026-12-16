@@ -220,6 +220,8 @@ const NMP_DIV: i32 = 4;
 const DEFAULT_HASH_MB: usize = 64;
 /// Static evaluations are kept within +-EVAL_MAX, well clear of mate scores.
 const EVAL_MAX: i32 = 20000;
+/// Static eval scaled by 100 / (100 + TL_EVAL_SLOPE * (timelines - 1)).
+const TL_EVAL_SLOPE: i32 = 7;
 /// History entries stay within plus or minus this (gravity, `on_cutoff`).
 const HISTORY_MAX: i32 = 16384;
 /// Continuation history: weights (/1024) of the 1-ply (opponent's last action) and 2-ply (own
@@ -1498,6 +1500,13 @@ impl AlphaBeta {
                 n.map_or(h, |n| (h * (100 - blend) + n * blend) / 100)
             }
             (n, None) => n.unwrap_or(0),
+        };
+        // One scale for every timeline count: the same raw score is worth less the more
+        // timelines there are (75% at 97 * (1 + 0.14 * (timelines - 1)), engine::display_scale),
+        // so positions an action reaches with another timeline compare at their real odds.
+        let v = {
+            let (lo, hi) = s.get_lines_range();
+            v * 100 / (100 + TL_EVAL_SLOPE * (hi - lo).max(0))
         };
         self.known.store(i, key, |e| {
             e.eval = v;

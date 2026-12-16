@@ -1,0 +1,20 @@
+{
+  "name": "tl_eval7",
+  "old": "dc02a6481fa25201dbbf9bdaf44540e215189554",
+  "games": 4000,
+  "shards": 40,
+  "tc": "tc 3+0.03",
+  "elo0": 0,
+  "elo1": 5,
+  "new_args": "",
+  "old_args": "",
+  "base": "self",
+  "book": "data/books/mixed.g",
+  "max_seconds": 840,
+  "threads": 1,
+  "selfplay": false,
+  "book_plies": 10,
+  "book_margin": 1200,
+  "seed_base": 0,
+  "tc_new": ""
+}
