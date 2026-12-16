@@ -5763,7 +5763,8 @@ impl AlphaBeta {
             // Aspiration window around the last completed depth's score (see ASP_WINDOW).
             let prev_score = best_score;
             let aspire = depth >= ASP_MIN_DEPTH && completed_depth > 0 && prev_score.abs() < MATE - 1000;
-            let mut window = ASP_WINDOW;
+            // Raw scores spread wider with more timelines (75% at 97 * (1 + 0.14 * (timelines - 1))).
+            let mut window = ASP_WINDOW * (100 + 14 * self.lines_at[0].max(0)) / 100;
             let (mut lo, mut hi) = if aspire { (prev_score - window, prev_score + window) } else { (-INF, INF) };
             let mut tries = 0;
             // The action and line of the last fail high: kept if the re-search is interrupted
