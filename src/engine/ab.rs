@@ -4090,7 +4090,8 @@ impl AlphaBeta {
                 let info = self.tt.probe(key, |e| (mate_from_tt(e.score, ply), e.depth as i32, e.bound));
                 if let Some((sc, ed, bound)) = info
                     && ed >= depth - 3 && matches!(bound, Bound::Lower | Bound::Exact) && sc.abs() < MATE - 1000 {
-                        let sb = sc - SING_MARGIN * depth;
+                        // In the timeline-scaled units of the score (engine::display_scale).
+                        let sb = sc - SING_MARGIN * depth * (100 + 14 * self.lines_at[ply.min(MAX_PLY)].max(0)) / 100;
                         // The exclusion holds at this node only (a verification search below
                         // may run its own and puts this one back after).
                         let outer = (self.excluded.replace(ta), std::mem::replace(&mut self.excl_key, key));
