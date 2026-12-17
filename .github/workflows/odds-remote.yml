@@ -20,7 +20,7 @@ jobs:
   build:
     if: "startsWith(github.event.head_commit.message, 'run: ')"
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     outputs:
       shards: ${{ steps.cfg.outputs.shards }}
     steps:
@@ -36,11 +36,14 @@ jobs:
         run: |
           cargo build --release --bin sprt --bin kairos
           mkdir -p bins && cp target/release/sprt target/release/kairos bins/
+      # run.json "ftxi_patch": a faster copy of ftxi that plays exactly the same moves (odds/<patch>).
+      - id: fx
+        run: echo "patch=$(jq -r '.ftxi_patch // ""' odds/run.json)" >> "$GITHUB_OUTPUT"
       - id: ftxi
         uses: actions/cache@v4
         with:
           path: ftxibin
-          key: ftxi-${{ env.FTXI_REF }}-v3
+          key: ftxi-${{ env.FTXI_REF }}-v3${{ steps.fx.outputs.patch && format('-{0}', hashFiles('odds/ftxi_*')) || '' }}
       - if: steps.ftxi.outputs.cache-hit != 'true'
         run: |
           git clone -q https://github.com/ftxi/5dchess_engine ../ftxi && git -C ../ftxi checkout -q "$FTXI_REF"
@@ -48,8 +51,22 @@ jobs:
             -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CXX_FLAGS="-march=x86-64-v3"
           cmake --build ../ftxi/build --parallel
           mkdir -p ftxibin && cp ../ftxi/build/5dchess ftxibin/5dchess
+      - if: steps.fx.outputs.patch && steps.ftxi.outputs.cache-hit != 'true'
+        run: |
+          # Patch, profile-guided build, then the same searches as the original: any difference stops the run.
+          cp -r ../ftxi ../fast && rm -rf ../fast/build && git -C ../fast apply "$PWD/odds/${{ steps.fx.outputs.patch }}"
+          flags="-march=x86-64-v3 -fprofile-dir=$RUNNER_TEMP/pgo"
+          cmake -S ../fast -B ../fast/build -DENGINE=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=g++-14 \
+            -DCMAKE_CXX_FLAGS="$flags -fprofile-generate -fprofile-update=atomic"
+          cmake --build ../fast/build --parallel
+          python3 odds/ftxi_check.py train ../fast/build/5dchess odds/ftxi_train_positions.txt
+          find ../fast/build -name '*.o' -delete
+          cmake -S ../fast -B ../fast/build -DCMAKE_CXX_FLAGS="$flags -fprofile-use -fprofile-partial-training -Wno-missing-profile"
+          cmake --build ../fast/build --parallel
+          python3 odds/ftxi_check.py ftxibin/5dchess ../fast/build/5dchess odds/ftxi_check_positions.txt odds/ftxi_train_positions.txt
+          mv ftxibin/5dchess ftxibin/5dchess_original && cp ../fast/build/5dchess ftxibin/5dchess
       - run: |
-          cp ftxibin/5dchess bins/
+          cp ftxibin/5dchess* bins/
           sha256sum bins/*
           mkdir deck && zcat "odds/$(jq -r '.book // "book"' odds/run.json).g.gz" | head -n "$(jq .lines odds/run.json)" > deck/book.g
           cp -r bins odds/run.json deck/

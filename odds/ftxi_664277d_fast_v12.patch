@@ -1,0 +1,1342 @@
+diff --git a/src/core/board.cpp b/src/core/board.cpp
+index e1183a6..17ddd39 100644
+--- a/src/core/board.cpp
++++ b/src/core/board.cpp
+@@ -224,7 +224,7 @@ piece_t board::get_piece(int pos) const
+     return piece;
+ }
+ 
+-void board::set_piece(int pos, piece_t p)
++void board::set_piece_slow(int pos, piece_t p)
+ {
+     bitboard_t z = pmask(pos);
+     umove_mask &= ~z;
+diff --git a/src/core/board.h b/src/core/board.h
+index 4671f5d..bc8659f 100644
+--- a/src/core/board.h
++++ b/src/core/board.h
+@@ -16,6 +16,7 @@
+ #include <cstddef>
+ #include <variant>
+ #include <string_view>
++#include <cstdint>
+ #include "piece.h"
+ #include "bitboard.h"
+ 
+@@ -99,9 +100,68 @@ public:
+         }
+     }
+     
++private:
++    // Bit i set: set_piece puts the piece in bbs[i]. invalid_piece: set_piece_slow throws.
++    static constexpr std::uint16_t invalid_piece = 0xffff;
++    static constexpr std::array<std::uint16_t, 256> piece_bits = []
++    {
++        std::array<std::uint16_t, 256> table{};
++        for(int v = 0; v < 256; v++)
++        {
++            const piece_t p = static_cast<piece_t>(v);
++            std::uint16_t bits = 0;
++            if(p == NO_PIECE) {}
++            else if(p == WALL_PIECE) bits = (1u << WHITE) | (1u << BLACK);
++            else
++            {
++                bits = piece_color(p) ? (1u << BLACK) : (1u << WHITE);
++                switch(to_white(piece_name(p)))
++                {
++                    case KING_W: bits |= (1u << ROYAL) | (1u << LKING); break;
++                    case COMMON_KING_W: bits |= 1u << LKING; break;
++                    case ROOK_W: bits |= 1u << LROOK; break;
++                    case BISHOP_W: bits |= 1u << LBISHOP; break;
++                    case UNICORN_W: bits |= 1u << LUNICORN; break;
++                    case DRAGON_W: bits |= 1u << LDRAGON; break;
++                    case ROYAL_QUEEN_W: bits |= 1u << ROYAL; [[fallthrough]];
++                    case QUEEN_W: bits |= (1u << LROOK) | (1u << LBISHOP) | (1u << LUNICORN) | (1u << LDRAGON); break;
++                    case PRINCESS_W: bits |= (1u << LROOK) | (1u << LBISHOP); break;
++                    case KNIGHT_W: bits |= 1u << LKNIGHT; break;
++                    case BRAWN_W: bits |= (1u << LRAWN) | (1u << LPAWN); break;
++                    case PAWN_W: bits |= 1u << LPAWN; break;
++                    default: bits = invalid_piece; break;
++                }
++            }
++            table[v] = bits;
++        }
++        return table;
++    }();
++    void set_piece_slow(int pos, piece_t p);
++
++public:
+     // modifications
+     piece_t get_piece(int pos) const;
+-    void set_piece(int pos, piece_t p);
++    void set_piece(int pos, piece_t p)
++    {
++        const std::uint16_t bits = piece_bits[p];
++        if(bits == invalid_piece) [[unlikely]]
++        {
++            set_piece_slow(pos, p);
++            return;
++        }
++        const bitboard_t z = pmask(pos);
++        umove_mask &= ~z;
++        for(int i = 0; i < BBS_INDICES_COUNT; i++)
++            bbs[i] = (bbs[i] & ~z) | ((bits >> i & 1u) ? z : bitboard_t{0});
++    }
++    // Same as set_piece(to, get_piece(from)); set_piece(from, NO_PIECE) for from != to.
++    void move_piece_in_place(int from, int to)
++    {
++        const bitboard_t zf = pmask(from), zt = pmask(to);
++        umove_mask &= ~(zf | zt);
++        for(int i = 0; i < BBS_INDICES_COUNT; i++)
++            bbs[i] = (bbs[i] & ~(zf | zt)) | ((bbs[i] & zf) ? zt : bitboard_t{0});
++    }
+     std::shared_ptr<const board> replace_piece(int pos, piece_t p) const;
+     std::shared_ptr<const board> move_piece(int from, int to) const;
+     std::string to_string() const;
+diff --git a/src/core/hypercuboid.cpp b/src/core/hypercuboid.cpp
+index 7709691..27934e0 100644
+--- a/src/core/hypercuboid.cpp
++++ b/src/core/hypercuboid.cpp
+@@ -2,11 +2,14 @@
+ #include "hypercuboid.h"
+ #include "check_position.h"
+ #include "move_feature.h"
++#include "magic.h"
+ 
+ #include <algorithm>
+ #include <array>
+ #include <cassert>
+ #include <cstddef>
++#include <cstring>
++#include <cstdint>
+ #include <iostream>
+ #include <limits>
+ #include <map>
+@@ -107,10 +110,36 @@ std::tuple<std::vector<vec4>, int> get_move_path(const check_position &s, full_m
+     }
+ }
+ 
+-std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
++namespace {
++// Whether any royal piece of `defender` on a board is attacked, and which squares
++// are the first ones on a rook or bishop line from such a royal piece. When none
++// is attacked, a change can only create an attack (has_physical_check) if it
++// empties one of those squares or puts a royal piece somewhere: hostile pieces
++// only disappear, and the other squares that become occupied only block lines.
++struct royal_safety
++{
++    bool attacked;
++    bitboard_t lines;
++};
++
++royal_safety compute_royal_safety(const board &b, bool defender)
++{
++    const bitboard_t defending = defender ? b.black() : b.white();
++    const bitboard_t all = b.white() | b.black();
++    royal_safety result{false, 0};
++    for(int square : marked_pos(b.royal() & defending))
++    {
++        if(b.is_under_attack(square, defender)) result.attacked = true;
++        result.lines |= rook_attack(square, all) | bishop_attack(square, all);
++    }
++    return result;
++}
++} /* anonymous namespace */
++
++std::pair<HC_info, search_space> HC_info::build_HC(const state &s, bool borrow_state)
+ {
+     dprint("HC_info::build_HC()");
+-    HC_info info(s);
++    HC_info info(s, borrow_state);
+     std::vector<int> optional_timelines, unplayable_timelines;
+     std::tie(info.mandatory_lines, optional_timelines, unplayable_timelines)
+         = s.get_timeline_status();
+@@ -127,7 +156,7 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+         info.line_axes[playable_timelines[axis] - info.l0_offset] = axis;
+     }
+ 
+-    std::array<std::byte, 32 * 1024> temporary_storage;
++    static thread_local std::array<std::byte, 256 * 1024> temporary_storage;
+     std::pmr::monotonic_buffer_resource temporary_resource(
+         temporary_storage.data(), temporary_storage.size());
+ 
+@@ -184,22 +213,58 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+     };
+     std::pmr::vector<jump_index> jump_indices(&temporary_resource);
+ 
+-    auto find_jump_index = [&jump_indices](vec4 from) -> const index_t *
++    constexpr index_t no_jump = std::numeric_limits<index_t>::max();
++    std::pmr::vector<index_t> jump_table(playable_timelines.size() * BOARD_SIZE, no_jump, &temporary_resource);
++    auto find_jump_index = [&](vec4 from) -> const index_t *
+     {
+-        auto result = std::find_if(
+-            jump_indices.begin(), jump_indices.end(),
+-            [from](const jump_index &candidate) { return candidate.from == from; });
+-        return result == jump_indices.end() ? nullptr : &result->entry;
++        const index_t axis = info.line_to_axis_unsafe(from.l());
++        assert(axis < playable_timelines.size());
++        const index_t &entry = jump_table[static_cast<std::size_t>(axis) * BOARD_SIZE + from.xy()];
++        assert(entry == no_jump || std::any_of(jump_indices.begin(), jump_indices.end(),
++            [&](const jump_index &candidate) { return candidate.from == from && candidate.entry == entry; }));
++        return entry == no_jump ? nullptr : &entry;
+     };
+     
+     const auto [size_x, size_y] = s.get_board_size();
++
++    // Boards are shared and immutable while this runs, so the address identifies one.
++    struct safety_entry
++    {
++        const board *b;
++        royal_safety safety;
++    };
++    // Open addressing; when it is half full, further boards are not cached.
++    constexpr std::size_t safety_slots = 256;
++    std::array<safety_entry, safety_slots> safety_cache{};
++    std::size_t safety_cached = 0;
++    auto safety_of = [&](const board &b) -> royal_safety
++    {
++        std::size_t slot = (reinterpret_cast<std::uintptr_t>(&b) >> 4) * 0x9E3779B97F4A7C15ull >> 56;
++        for(;; slot = (slot + 1) % safety_slots)
++        {
++            if(safety_cache[slot].b == &b) return safety_cache[slot].safety;
++            if(safety_cache[slot].b == nullptr) break;
++        }
++        const royal_safety safety = compute_royal_safety(b, player);
++        if(safety_cached < safety_slots / 2)
++        {
++            safety_cache[slot] = {&b, safety};
++            ++safety_cached;
++        }
++        return safety;
++    };
+     
++    static thread_local move_list piece_moves;
+     for(vec4 from : s.get_all_pieces(playable_timelines))
+     {
+         const index_t source_axis = info.line_to_axis_unsafe(from.l());
+         bool has_depart = false;
+-        for(const vec4 &to : s.gen_piece_move(from))
++        piece_moves.clear();
++        s.gen_piece_move_boards(from, piece_moves);
++        for(const auto &[r, bb] : piece_moves)
++        for(int pos : marked_pos(bb))
+         {
++            const vec4 to(pos, r);
+             full_move m(from, to);
+             if(from.tl() != to.tl())
+             {
+@@ -278,6 +343,7 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+             locs.emplace_back(std::in_place_type<physical_entry>, m, source_board);
+             board &newboard = std::get<physical_entry>(locs.back()).b;
+             bitboard_t z = pmask(p.xy());
++            bool ordinary_move = false;
+             // en passant
+             if((source_board.lpawn()&z) && d.x()!=0
+                && source_board.get_piece(q.xy()) == NO_PIECE)
+@@ -307,9 +373,14 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+             else
+             {
+                 dprint(" ... normal move/capture");
+-                piece_t piece = newboard.get_piece(p.xy());
+-                newboard.set_piece(q.xy(), piece);
+-                newboard.set_piece(p.xy(), NO_PIECE);
++                ordinary_move = true;
++#ifndef NDEBUG
++                board expected = newboard;
++                expected.set_piece(q.xy(), expected.get_piece(p.xy()));
++                expected.set_piece(p.xy(), NO_PIECE);
++#endif
++                newboard.move_piece_in_place(p.xy(), q.xy());
++                assert(std::memcmp(&expected, &newboard, sizeof(board)) == 0);
+             }
+             // Legality checking only needed occupancy here. Outgoing-check scoring
+             // also needs the promoted piece's attacks, so cache the default promotion.
+@@ -319,7 +390,13 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+                     newboard.set_piece(q.xy(), player ? to_black(promotion) : promotion);
+             }
+             // filter physical checks in the very begining
+-            if(has_physical_check(newboard, player))
++            bool may_check = true;
++            if(ordinary_move && !(source_board.royal() & z))
++            {
++                const royal_safety safety = safety_of(source_board);
++                may_check = safety.attacked || (safety.lines & z);
++            }
++            if(may_check && has_physical_check(newboard, player))
+             {
+                 locs.pop_back();
+             }
+@@ -329,19 +406,22 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+             assert(find_jump_index(p) == nullptr);
+             // store the departing board after move is made
+             const index_t entry_index = static_cast<index_t>(locs.size());
++            const board &source_board = *s.get_board_ptr(p.l(), p.t(), player);
+             locs.emplace_back(
+-                std::in_place_type<departing_entry>, p,
+-                *s.get_board_ptr(p.l(), p.t(), player));
++                std::in_place_type<departing_entry>, p, source_board);
+             board &newboard = std::get<departing_entry>(locs.back()).b;
+             newboard.set_piece(p.xy(), NO_PIECE);
+             dprint(entry_index, "depart", p);
+-            if(has_physical_check(newboard, player))
++            const royal_safety safety = safety_of(source_board);
++            const bool may_check = safety.attacked || (safety.lines & pmask(p.xy()));
++            if(may_check && has_physical_check(newboard, player))
+             {
+                 locs.pop_back();
+             }
+             else
+             {
+                 jump_indices.push_back(jump_index{p, entry_index});
++                jump_table[static_cast<std::size_t>(axis) * BOARD_SIZE + p.xy()] = entry_index;
+             }
+         }
+         if(arriving_moves)
+@@ -371,7 +451,9 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+                     newboard.set_piece(q.xy(), pic);
+ 
+                     // use a temporary idx of -1, will be filled later
+-                    if(has_physical_check(newboard, player))
++                    const bool may_check = (newboard.royal() & pmask(q.xy()))
++                        || safety_of(destination_board).attacked;
++                    if(may_check && has_physical_check(newboard, player))
+                     {
+                         locs.pop_back();
+                     }
+@@ -412,7 +494,9 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+                     std::in_place_type<arriving_entry>, m, destination_board, *departure);
+                 board &newboard = std::get<arriving_entry>(locs.back()).b;
+                 newboard.set_piece(q.xy(), pic);
+-                if(has_physical_check(newboard, player))
++                const bool may_check = (newboard.royal() & pmask(q.xy()))
++                    || safety_of(destination_board).attacked;
++                if(may_check && has_physical_check(newboard, player))
+                 {
+                     locs.pop_back();
+                 }
+@@ -427,7 +511,10 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+         const int line = new_l + sign * static_cast<int>(i);
+         assert(info.line_axes[line - info.l0_offset] == no_axis);
+         info.line_axes[line - info.l0_offset] = info.new_axis + i;
+-        info.axis_coords.push_back(locs);
++        if(i == 0)
++            info.axis_coords.push_back(std::move(locs));
++        else
++            info.axis_coords.push_back_shared(info.new_axis);
+     }
+     const index_t dimension = info.dimension();
+     
+@@ -448,8 +535,10 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+     }
+     
+     // fill the idx of arriving moves
++    info.arrival_links.resize(info.axis_coords.size());
+     for(index_t n = 0; n < static_cast<index_t>(info.axis_coords.size()); n++)
+     {
++        info.arrival_links[n].assign(info.axis_coords[n].size(), {no_axis, 0});
+         assert(std::holds_alternative<null_entry>(info.axis_coords[n][null_coordinate]));
+         for(index_t i = 0; i < static_cast<index_t>(info.axis_coords[n].size()); i++)
+         {
+@@ -459,6 +548,7 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+                 if(const index_t *departure = find_jump_index(p->m.from))
+                 {
+                     p->idx = *departure;
++                    info.arrival_links[n][i] = {info.line_to_axis_unsafe(p->m.from.l()), *departure};
+ #ifndef NDEBUG
+                     index_t nfrom = info.line_to_axis_unsafe(p->m.from.l());
+                     assert(nfrom != no_axis);
+@@ -518,6 +608,29 @@ std::pair<HC_info, search_space> HC_info::build_HC(const state &s)
+ }
+ 
+ 
++const std::vector<HC_info::arrival_group> &HC_info::groups_of(index_t n) const
++{
++    if(arrival_groups.size() != axis_coords.size())
++    {
++        arrival_groups.assign(axis_coords.size(), {});
++        groups_built.assign(axis_coords.size(), 0);
++    }
++    auto &groups = arrival_groups[n];
++    if(groups_built[n]) return groups;
++    groups_built[n] = 1;
++    for(index_t i : arriving_entries[n])
++    {
++        const auto [from_axis, departure] = arrival_links[n][i];
++        auto group = std::find_if(groups.begin(), groups.end(), [&](const arrival_group &g) {
++            return g.from_axis == from_axis && g.departure == departure;
++        });
++        if(group == groups.end())
++            group = groups.insert(groups.end(), arrival_group{from_axis, departure, {}});
++        group->members.insert(i);
++    }
++    return groups;
++}
++
+ std::unique_ptr<HC_info::local_space>
+ HC_info::build_local_space(const HC &hc, const point &seed) const
+ {
+diff --git a/src/core/hypercuboid.h b/src/core/hypercuboid.h
+index 293e467..3396a7a 100644
+--- a/src/core/hypercuboid.h
++++ b/src/core/hypercuboid.h
+@@ -143,11 +143,39 @@ class HC_info
+     static semimove to_semimove(const entry &e);
+     const static board &extract_board(const entry &e);
+     static std::pair<int, int> extract_tl(const entry &e);
+-    state s;
++    // Null when the state is borrowed from the caller (see build_HC).
++    std::unique_ptr<const state> owned_state;
++    const state &s;
+     constexpr static index_t no_axis = std::numeric_limits<index_t>::max();
+     int l0_offset;
+     std::vector<index_t> line_axes;
+-    std::vector<std::vector<entry>> axis_coords;
++    // The entries of each axis. The branching axes all have the same entries,
++    // so they share one list instead of holding copies.
++    class axis_table
++    {
++        std::vector<std::vector<entry>> lists;
++        std::vector<std::size_t> list_of; // axis -> index in lists
++    public:
++        std::vector<entry> &operator[](std::size_t n) noexcept { return lists[list_of[n]]; }
++        const std::vector<entry> &operator[](std::size_t n) const noexcept { return lists[list_of[n]]; }
++        std::vector<entry> &at(std::size_t n) { return lists.at(list_of.at(n)); }
++        const std::vector<entry> &at(std::size_t n) const { return lists.at(list_of.at(n)); }
++        std::size_t size() const noexcept { return list_of.size(); }
++        void reserve(std::size_t n) { lists.reserve(n); list_of.reserve(n); }
++        std::vector<entry> &emplace_back()
++        {
++            list_of.push_back(lists.size());
++            return lists.emplace_back();
++        }
++        void push_back(std::vector<entry> &&entries)
++        {
++            list_of.push_back(lists.size());
++            lists.push_back(std::move(entries));
++        }
++        // A new axis with the same list as axis n.
++        void push_back_shared(std::size_t n) { list_of.push_back(list_of.at(n)); }
++    };
++    axis_table axis_coords;
+     HC universe;
+     // Per-axis classification masks. nonjump includes physical and null entries;
+     // an empty axis in a classification mask does not make other axes unusable.
+@@ -157,6 +185,19 @@ class HC_info
+     constexpr static index_t null_coordinate = 0;
+     index_t new_axis;
+     std::vector<int> mandatory_lines;
++    // For each arriving entry in the universe: (departure axis, departure entry).
++    std::vector<std::vector<std::pair<index_t, index_t>>> arrival_links;
++    // The same arrivals grouped by their departure, per axis.
++    struct arrival_group
++    {
++        index_t from_axis;
++        index_t departure;
++        integer_set members;
++    };
++    // Built on first use by groups_of(); a cache, so it does not change results.
++    mutable std::vector<std::vector<arrival_group>> arrival_groups;
++    mutable std::vector<unsigned char> groups_built;
++    const std::vector<arrival_group> &groups_of(index_t n) const;
+ 
+     static bool prune_retained_slices(HC &hc, std::span<const slice> negative);
+ 
+@@ -184,8 +225,9 @@ class HC_info
+         return line_axes[line - l0_offset];
+     }
+ 
+-    explicit HC_info(const state &position)
+-        : s(position), l0_offset(position.get_lines_range().first),
++    explicit HC_info(const state &position, bool borrow_state = false)
++        : owned_state(borrow_state ? nullptr : std::make_unique<const state>(position)),
++          s(borrow_state ? position : *owned_state), l0_offset(position.get_lines_range().first),
+           universe({}), nonjump_entries({}), departing_entries({}),
+           arriving_entries({}), new_axis(0) {}
+ 
+@@ -241,6 +283,7 @@ public:
+         // Deferred keeps matching hints between HCs; other policies start cold.
+         bool reuse_between_points = false;
+         integer_set ghost_arrive_indices;
++        std::vector<unsigned char> edge_needed;
+     };
+ 
+     // Negative slices are explored in temporary regions. Only the empty-span
+@@ -270,7 +313,9 @@ public:
+     std::optional<slice> test_present(const point &p, const HC &hc) const;
+     std::optional<slice> find_checks(const point &p, const HC &hc) const;
+     moveseq to_action(const point &p) const;
+-    static std::pair<HC_info, search_space> build_HC(const state &s);
++    // With borrow_state, the result refers to s instead of copying it,
++    // so s must outlive the returned HC_info.
++    static std::pair<HC_info, search_space> build_HC(const state &s, bool borrow_state = false);
+     template<HCOrdering Ordering = natural_HC_ordering, hc_policy Policy = hc_policy::deferred>
+     generator<moveseq> search(search_space ss, Ordering order = {}) const &;
+     template<HCOrdering Ordering = natural_HC_ordering, hc_policy Policy = hc_policy::deferred>
+diff --git a/src/core/hypercuboid.inl b/src/core/hypercuboid.inl
+index 033cb89..7b5308b 100644
+--- a/src/core/hypercuboid.inl
++++ b/src/core/hypercuboid.inl
+@@ -28,37 +28,85 @@ std::optional<point> HC_info::match_point(
+         bool has_nonjump = false;
+         auto &ghost_arrive_indices = ws.ghost_arrive_indices;
+         ghost_arrive_indices.clear();
+-        for(index_t i : order(n, hc[n]))
++        const bool arrivals_possible = arriving_entries[n].intersects(hc[n]);
++        // The scan in `order` below only matters until the first non-jump entry
++        // and the first usable arrival from every departure axis without an edge.
++        // Arrivals whose departure has left hc are found here, all at once.
++        // Grouping pays off only for many arrivals; otherwise scan everything.
++        constexpr std::size_t group_threshold = 24;
++        const bool grouped = arrivals_possible
++            && arriving_entries[n].intersection_size(hc[n]) > group_threshold;
++        bool wait_nonjump = nonjump_entries[n].intersects(hc[n]);
++        // Without grouping, every arrival in hc[n] must be visited in order; once
++        // they all are and a non-jump entry is found, the rest of the order is inert.
++        std::size_t unvisited_arrivals = arrivals_possible && !grouped
++            ? arriving_entries[n].intersection_size(hc[n]) : 0;
++        std::size_t pending_edges = 0;
++        auto &edge_needed = ws.edge_needed;
++        if(grouped)
+         {
++            edge_needed.assign(dimension(), 0);
++            for(const auto &group : groups_of(n))
++            {
++                if(!group.members.intersects(hc[n])) continue;
++                if(!hc[group.from_axis].contains(group.departure))
++                    group.members.for_each_intersection(hc[n],
++                        [&](index_t i) { ghost_arrive_indices.insert(i); });
++                else if(edge_ref(group.from_axis, n) == invalid_index
++                        && !edge_needed[group.from_axis])
++                {
++                    edge_needed[group.from_axis] = 1;
++                    ++pending_edges;
++                }
++            }
++        }
++        // Returns true when the rest of the order cannot change the result.
++        const auto visit = [&](index_t i) {
+             if(nonjump_entries[n].contains(i))
+             {
+                 if(!has_nonjump)
+                 {
+                     has_nonjump = true;
+                     result[n] = i;
++                    wait_nonjump = false;
++                    if(!arrivals_possible) return true;
+                 }
+             }
+             else if(arriving_entries[n].contains(i))
+             {
+-                const auto &arriving = std::get<arriving_entry>(axis_coords[n][i]);
+-                index_t from_axis = line_to_axis_unsafe(arriving.m.from.l());
++                if(!grouped) --unvisited_arrivals;
++                const auto [from_axis, departure] = arrival_links[n][i];
+                 assert(from_axis != no_axis);
+-                if(!hc[from_axis].contains(arriving.idx))
++                assert(departure == std::get<arriving_entry>(axis_coords[n][i]).idx);
++                if(!hc[from_axis].contains(departure))
+                 {
+-                    ghost_arrive_indices.insert(i);
+-                    continue;
++                    if(grouped) assert(ghost_arrive_indices.contains(i));
++                    else ghost_arrive_indices.insert(i);
++                    return !grouped && has_nonjump && unvisited_arrivals == 0;
+                 }
+                 index_t &departure_ref = edge_ref(from_axis, n);
+                 if(departure_ref == invalid_index)
+                 {
+                     g.add_edge(from_axis, n);
+                     assert(from_axis != n);
+-                    departure_ref = arriving.idx;
++                    departure_ref = departure;
+                     edge_ref(n, from_axis) = i;
+-                    assert(arriving.idx != invalid_index);
++                    assert(departure != invalid_index);
++                    if(grouped)
++                    {
++                        assert(edge_needed[from_axis]);
++                        --pending_edges;
++                    }
+                 }
+             }
+-        }
++            if(grouped) return !wait_nonjump && pending_edges == 0;
++            return has_nonjump && unvisited_arrivals == 0;
++        };
++        if(hc[n].size() == 1)
++            visit(*hc[n].begin());
++        else
++            for(index_t i : order(n, hc[n]))
++                if(visit(i)) break;
+ 
+         hc[n].minus(ghost_arrive_indices);
+         if(hc[n].empty())
+diff --git a/src/core/multiverse.cpp b/src/core/multiverse.cpp
+index a01291e..04de4b8 100644
+--- a/src/core/multiverse.cpp
++++ b/src/core/multiverse.cpp
+@@ -447,6 +447,65 @@ movegen_t multiverse::gen_moves(vec4 p) const &
+     }
+ }
+ 
++template<bool C>
++void multiverse::gen_moves_into(vec4 p, move_list &out) const
++{
++    const board *b_ptr = get_board_ptr(p.l(), p.t(), C);
++    // Preserve the throwing contract for invalid source coordinates.
++    if (!b_ptr) b_ptr = get_board(p.l(), p.t(), C).get();
++    piece_t p_piece = b_ptr->get_piece(p.xy());
++    if (b_ptr->umove() & pmask(p.xy()))
++    {
++        p_piece = static_cast<piece_t>(p_piece | 0x80);
++    }
++    switch (p_piece)
++    {
++#define GENERATE_MOVES_CASE(PIECE) \
++        case PIECE: \
++            return gen_moves_into_impl<PIECE, C, false>(p, out);
++
++        GENERATE_MOVES_CASE(KING_W)
++        GENERATE_MOVES_CASE(KING_B)
++        GENERATE_MOVES_CASE(KING_UW)
++        GENERATE_MOVES_CASE(KING_UB)
++        GENERATE_MOVES_CASE(COMMON_KING_W)
++        GENERATE_MOVES_CASE(COMMON_KING_B)
++        GENERATE_MOVES_CASE(ROOK_W)
++        GENERATE_MOVES_CASE(ROOK_B)
++        GENERATE_MOVES_CASE(ROOK_UW)
++        GENERATE_MOVES_CASE(ROOK_UB)
++        GENERATE_MOVES_CASE(BISHOP_W)
++        GENERATE_MOVES_CASE(BISHOP_B)
++        GENERATE_MOVES_CASE(QUEEN_W)
++        GENERATE_MOVES_CASE(QUEEN_B)
++        GENERATE_MOVES_CASE(ROYAL_QUEEN_W)
++        GENERATE_MOVES_CASE(ROYAL_QUEEN_B)
++        GENERATE_MOVES_CASE(PRINCESS_W)
++        GENERATE_MOVES_CASE(PRINCESS_B)
++        GENERATE_MOVES_CASE(PAWN_W)
++        GENERATE_MOVES_CASE(BRAWN_W)
++        GENERATE_MOVES_CASE(PAWN_B)
++        GENERATE_MOVES_CASE(BRAWN_B)
++        GENERATE_MOVES_CASE(PAWN_UW)
++        GENERATE_MOVES_CASE(BRAWN_UW)
++        GENERATE_MOVES_CASE(PAWN_UB)
++        GENERATE_MOVES_CASE(BRAWN_UB)
++        GENERATE_MOVES_CASE(KNIGHT_W)
++        GENERATE_MOVES_CASE(KNIGHT_B)
++        GENERATE_MOVES_CASE(UNICORN_W)
++        GENERATE_MOVES_CASE(UNICORN_B)
++        GENERATE_MOVES_CASE(DRAGON_W)
++        GENERATE_MOVES_CASE(DRAGON_B)
++#undef GENERATE_MOVES_CASE
++    case NO_PIECE:
++        throw std::runtime_error("gen_moves: applied on NO_PIECE\n");
++        break;
++    default:
++        throw std::runtime_error("gen_moves: Unknown piece " + std::string({ (char)piece_name(p_piece) }) + (p_piece & 0x80 ? "*" : "") + "\n");
++        break;
++    }
++}
++
+ generator<vec4> multiverse::gen_piece_move(vec4 p, bool board_color) const &
+ {
+     movegen_t gen = board_color ? gen_moves<true>(p) : gen_moves<false>(p);
+@@ -534,6 +593,70 @@ std::vector<std::pair<vec4, bitboard_t>> multiverse::gen_purely_sp_knight_moves(
+ }
+ 
+ 
++// Each bit of `remaining` in gen_purely_sp_*_moves evolves on its own, so starting
++// from fewer pieces gives the same bits for those pieces.
++template<bool C, typename F>
++void multiverse::for_each_purely_sp_rook_move(vec4 p0, bitboard_t pieces, F &&f) const
++{
++    const board *b0_ptr = get_board_ptr(p0.l(), p0.t(), C);
++    const bitboard_t lrook = b0_ptr->lrook() & b0_ptr->friendly<C>() & pieces;
++    for(auto d : orthogonal_tl_directions)
++    {
++        bitboard_t remaining = lrook;
++        for(vec4 p1 = p0 + d; remaining && inbound(p1, C); p1 = p1 + d)
++        {
++            const board *b1_ptr = get_board_ptr(p1.l(), p1.t(), C);
++            remaining &= ~b1_ptr->friendly<C>();
++            if(remaining)
++            {
++                f(p1.tl(), remaining);
++                remaining &= ~b1_ptr->hostile<C>();
++            }
++        }
++    }
++}
++
++template<bool C, typename F>
++void multiverse::for_each_purely_sp_bishop_move(vec4 p0, bitboard_t pieces, F &&f) const
++{
++    const board *b0_ptr = get_board_ptr(p0.l(), p0.t(), C);
++    const bitboard_t lbishop = b0_ptr->lbishop() & b0_ptr->friendly<C>() & pieces;
++    for(auto d : diagonal_tl_directions)
++    {
++        bitboard_t remaining = lbishop;
++        for(vec4 p1 = p0 + d; remaining && inbound(p1, C); p1 = p1 + d)
++        {
++            const board *b1_ptr = get_board_ptr(p1.l(), p1.t(), C);
++            remaining &= ~b1_ptr->friendly<C>();
++            if(remaining)
++            {
++                f(p1.tl(), remaining);
++                remaining &= ~b1_ptr->hostile<C>();
++            }
++        }
++    }
++}
++
++template<bool C, typename F>
++void multiverse::for_each_purely_sp_knight_move(vec4 p0, bitboard_t pieces, F &&f) const
++{
++    const board *b0_ptr = get_board_ptr(p0.l(), p0.t(), C);
++    const bitboard_t lknight = b0_ptr->lknight() & b0_ptr->friendly<C>() & pieces;
++    for(vec4 delta : purely_superphysical_knight_directions)
++    {
++        vec4 p1 = p0 + delta;
++        if(inbound(p1, C))
++        {
++            const board *b1_ptr = get_board_ptr(p1.l(), p1.t(), C);
++            const bitboard_t remaining = lknight & ~b1_ptr->friendly<C>();
++            if(remaining)
++            {
++                f(p1.tl(), remaining);
++            }
++        }
++    }
++}
++
+ template<piece_t P, bool C>
+ bitboard_t multiverse::gen_physical_moves_impl(vec4 p) const
+ {
+@@ -645,8 +768,8 @@ bitboard_t multiverse::gen_physical_moves_impl(vec4 p) const
+ 	return a;
+ }
+ 
+-template<bool C, multiverse::axesmode TL, multiverse::axesmode XY>
+-void multiverse::gen_compound_moves(vec4 p, std::map<vec4, bitboard_t> &result) const
++template<bool C, multiverse::axesmode TL, multiverse::axesmode XY, typename Map>
++void multiverse::gen_compound_moves(vec4 p, Map &result) const
+ {
+     int pos = p.xy();
+     bitboard_t occ, fri;
+@@ -1023,6 +1146,313 @@ movegen_t multiverse::gen_moves_impl(vec4 p) const &
+     }
+ }
+ 
++namespace {
++// A std::map<vec4, bitboard_t> stand-in for move generation: a sorted array, so
++// iteration gives the same keys in the same order, without a node per key.
++class flat_tl_map
++{
++    std::vector<std::pair<vec4, bitboard_t>> items;
++public:
++    void clear() noexcept { items.clear(); }
++    bitboard_t &operator[](vec4 key)
++    {
++        auto it = std::lower_bound(items.begin(), items.end(), key,
++            [](const std::pair<vec4, bitboard_t> &item, vec4 value) { return item.first < value; });
++        if(it == items.end() || it->first != key)
++            it = items.insert(it, {key, 0});
++        return it->second;
++    }
++    auto begin() const noexcept { return items.begin(); }
++    auto end() const noexcept { return items.end(); }
++};
++} /* anonymous namespace */
++
++// Same as gen_moves_impl, but appends to `out` instead of yielding. Keep the two in step.
++template<piece_t P, bool C, bool ONLY_SP>
++void multiverse::gen_moves_into_impl(vec4 p, move_list &out) const
++{
++    // Not reentrant: each branch below clears it before use.
++    static thread_local flat_tl_map result;
++    if constexpr (!ONLY_SP)
++    {
++        bitboard_t bb = gen_physical_moves_impl<P, C>(p);
++        if(bb)
++        {
++            // only generate this entry when there is at least one physical move
++            out.emplace_back(std::make_pair(p.tl(), bb));
++        }
++    }
++    if constexpr (P == KING_W || P == KING_B || P == COMMON_KING_W || P == COMMON_KING_B || P == KING_UW || P == KING_UB)
++    {
++        for(auto d : both_tl_directions)
++        {
++            vec4 q = p+d;
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = king_jump_attack(p.xy()) & ~b_ptr->friendly<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++    }
++    else if constexpr (P == ROOK_W || P == ROOK_B || P == ROOK_UW || P == ROOK_UB)
++    {
++        bitboard_t z = pmask(p.xy());
++        for_each_purely_sp_rook_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            out.emplace_back(std::make_pair(tl, bb1));
++        });
++    }
++    else if constexpr (P == BISHOP_W || P == BISHOP_B)
++    {
++        bitboard_t z = pmask(p.xy());
++        for_each_purely_sp_bishop_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            out.emplace_back(std::make_pair(tl, bb1));
++        });
++        result.clear();
++        gen_compound_moves<C, multiverse::axesmode::ORTHOGONAL, multiverse::axesmode::ORTHOGONAL>(p, result);
++        for(const auto &m : result)
++        {
++            out.emplace_back(m);
++        }
++    }
++    else if constexpr (P == PRINCESS_W || P == PRINCESS_B)
++    {
++        bitboard_t z = pmask(p.xy());
++        result.clear();
++        for_each_purely_sp_rook_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            result[tl] |= bb1;
++        });
++        for_each_purely_sp_bishop_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            result[tl] |= bb1;
++        });
++        gen_compound_moves<C, multiverse::axesmode::ORTHOGONAL, multiverse::axesmode::ORTHOGONAL>(p, result);
++        for(const auto x : result)
++        {
++            out.emplace_back(x);
++        }
++    }
++    else if constexpr (P == QUEEN_W || P == QUEEN_B || P == ROYAL_QUEEN_W || P == ROYAL_QUEEN_B)
++    {
++        bitboard_t z = pmask(p.xy());
++        result.clear();
++        for_each_purely_sp_rook_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            result[tl] |= bb1;
++        });
++        for_each_purely_sp_bishop_move<C>(p, z, [&](vec4 tl, bitboard_t bb1)
++        {
++            result[tl] |= bb1;
++        });
++        gen_compound_moves<C, multiverse::axesmode::BOTH, multiverse::axesmode::BOTH>(p, result);
++        for(const auto x : result)
++        {
++            out.emplace_back(x);
++        }
++    }
++    else if constexpr (P == PAWN_W || P == BRAWN_W || P == PAWN_UW || P == BRAWN_UW)
++    {
++        bitboard_t z = pmask(p.xy());
++        // pawn capture
++        static std::vector<vec4> pawn_w_cap_tl_delta = {vec4(0, 0, 1, -1), vec4(0, 0, -1, -1)};
++        for(vec4 d : pawn_w_cap_tl_delta)
++        {
++            vec4 q = p + d;
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = z & b_ptr->hostile<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++        // normal pawn movement -- bitboard saved in the very end of the if block
++        vec4 q = p + vec4(0,0,0,-1);
++        if(inbound(q, C))
++        {
++            const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++            bitboard_t bb = z & ~b_ptr->occupied();
++            if(bb)
++            {
++                // unmoved pawn movement
++                if constexpr(P == PAWN_UW || P == BRAWN_UW)
++                {
++                    vec4 r = q + vec4(0,0,0,-1);
++                    if(inbound(r,C))
++                    {
++                        const board *b1_ptr = get_board_ptr(r.l(), r.t(), C);
++                        bitboard_t bc = z & ~b1_ptr->occupied();
++                        if(bc)
++                        {
++                            out.emplace_back(std::make_pair(r.tl(), bc));
++                        }
++                    }
++                }
++            }
++            // brawn capture
++            if constexpr(P == BRAWN_W || P == BRAWN_UW)
++            {
++                bitboard_t mask = shift_north(z) | shift_west(z) | shift_east(z);
++                bb |= mask & b_ptr->hostile<C>();
++            }
++            if(bb)
++            {
++                out.emplace_back(std::make_pair(q.tl(), bb));
++            }
++        }
++        if constexpr(P == BRAWN_W || P == BRAWN_UW)
++        {
++            // Forward rank and past time, on the same timeline.
++            vec4 q = p + vec4(0,1,-1,0);
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = pmask(q.xy()) & b_ptr->hostile<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++    }
++    else if constexpr (P == PAWN_B || P == BRAWN_B || P == PAWN_UB || P == BRAWN_UB)
++    {
++        bitboard_t z = pmask(p.xy());
++        // pawn capture
++        static std::vector<vec4> pawn_b_cap_tl_delta = {vec4(0, 0, 1, 1), vec4(0, 0, -1, 1)};
++        for(vec4 d : pawn_b_cap_tl_delta)
++        {
++            vec4 q = p + d;
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = z & b_ptr->hostile<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++        // normal pawn movement -- bitboard saved in the very end of the if block
++        vec4 q = p + vec4(0,0,0,1);
++        if(inbound(q, C))
++        {
++            const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++            bitboard_t bb = z & ~b_ptr->occupied();
++            if(bb)
++            {
++                // unmoved pawn movement
++                if constexpr(P == PAWN_UB || P == BRAWN_UB)
++                {
++                    vec4 r = q + vec4(0,0,0,1);
++                    if(inbound(r,C))
++                    {
++                        const board *b1_ptr = get_board_ptr(r.l(), r.t(), C);
++                        bitboard_t bc = z & ~b1_ptr->occupied();
++                        if(bc)
++                        {
++                            out.emplace_back(std::make_pair(r.tl(), bc));
++                        }
++                    }
++                }
++            }
++            // brawn capture
++            if constexpr(P == BRAWN_B || P == BRAWN_UB)
++            {
++                bitboard_t mask = shift_south(z) | shift_west(z) | shift_east(z);
++                bb |= mask & b_ptr->hostile<C>();
++            }
++            if(bb)
++            {
++                out.emplace_back(std::make_pair(q.tl(), bb));
++            }
++        }
++        if constexpr(P == BRAWN_B || P == BRAWN_UB)
++        {
++            // Forward rank and past time, on the same timeline.
++            vec4 q = p + vec4(0,-1,-1,0);
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = pmask(q.xy()) & b_ptr->hostile<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++    }
++    else if constexpr (P == KNIGHT_W || P == KNIGHT_B)
++    {
++        for_each_purely_sp_knight_move<C>(p, pmask(p.xy()), [&](vec4 tl, bitboard_t bb1)
++        {
++            out.emplace_back(std::make_pair(tl, bb1));
++        });
++        for(auto d : orthogonal_tl_directions)
++        {
++            vec4 q = p+d;
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = knight_jump1_attack(p.xy()) & ~b_ptr->friendly<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++        for(auto d : double_orthogonal_tl_directions)
++        {
++            vec4 q = p+d;
++            if(inbound(q, C))
++            {
++                const board *b_ptr = get_board_ptr(q.l(), q.t(), C);
++                bitboard_t bb = knight_jump2_attack(p.xy()) & ~b_ptr->friendly<C>();
++                if(bb)
++                {
++                    out.emplace_back(std::make_pair(q.tl(), bb));
++                }
++            }
++        }
++    }
++    else if constexpr (P == UNICORN_W || P == UNICORN_B)
++    {
++        result.clear();
++        gen_compound_moves<C, multiverse::axesmode::ORTHOGONAL, multiverse::axesmode::DIAGONAL>(p, result);
++        for(const auto &m : result)
++        {
++            out.emplace_back(m);
++        }
++        result.clear();
++        gen_compound_moves<C, multiverse::axesmode::DIAGONAL, multiverse::axesmode::ORTHOGONAL>(p, result);
++        for(const auto &m : result)
++        {
++            out.emplace_back(m);
++        }
++    }
++    else if constexpr (P == DRAGON_W || P == DRAGON_B)
++    {
++        result.clear();
++        gen_compound_moves<C, multiverse::axesmode::DIAGONAL, multiverse::axesmode::DIAGONAL>(p, result);
++        for(const auto &m : result)
++        {
++            out.emplace_back(m);
++        }
++    }
++    else
++    {
++        std::cerr << "gen_superphysical_moves_impl:" << P << "not implemented" << std::endl;
++    }
++}
++
+ template <bool C>
+ generator<vec4> multiverse::gen_board_move_impl(vec4 p0) const &
+ {
+@@ -1053,7 +1483,9 @@ template bitboard_t multiverse::gen_physical_moves_impl<PIECE, false>(vec4 p) co
+ template movegen_t multiverse::gen_moves_impl<PIECE, true, true>(vec4 p) const &; \
+ template movegen_t multiverse::gen_moves_impl<PIECE, false, true>(vec4 p) const &; \
+ template movegen_t multiverse::gen_moves_impl<PIECE, true, false>(vec4 p) const &; \
+-template movegen_t multiverse::gen_moves_impl<PIECE, false, false>(vec4 p) const &;
++template movegen_t multiverse::gen_moves_impl<PIECE, false, false>(vec4 p) const &; \
++template void multiverse::gen_moves_into_impl<PIECE, true, false>(vec4 p, move_list &out) const; \
++template void multiverse::gen_moves_into_impl<PIECE, false, false>(vec4 p, move_list &out) const;
+ 
+ INIT_TEMPLATE(KING_W)
+ INIT_TEMPLATE(KING_B)
+@@ -1112,6 +1544,8 @@ template movegen_t multiverse::gen_superphysical_moves<false>(vec4 p) const &;
+ 
+ template movegen_t multiverse::gen_moves<true>(vec4 p) const &;
+ template movegen_t multiverse::gen_moves<false>(vec4 p) const &;
++template void multiverse::gen_moves_into<true>(vec4 p, move_list &out) const;
++template void multiverse::gen_moves_into<false>(vec4 p, move_list &out) const;
+ 
+ template std::vector<std::tuple<int,int,bool,std::string>> multiverse::get_boards<true>() const;
+ template std::vector<std::tuple<int,int,bool,std::string>> multiverse::get_boards<false>() const;
+diff --git a/src/core/multiverse.h b/src/core/multiverse.h
+index 7ad951d..8b809b7 100644
+--- a/src/core/multiverse.h
++++ b/src/core/multiverse.h
+@@ -21,6 +21,7 @@
+ #include "generator.h"
+ 
+ using movegen_t = generator<std::pair<vec4, bitboard_t>>;
++using move_list = std::vector<std::pair<vec4, bitboard_t>>;
+ using boards_info_t = std::tuple<int,int,bool,std::string>; // l, t, color, fen
+ 
+ /*
+@@ -46,6 +47,8 @@ private:
+ 
+     template<piece_t P, bool C, bool ONLY_SP>
+     movegen_t gen_moves_impl(vec4 p) const &;
++    template<piece_t P, bool C, bool ONLY_SP>
++    void gen_moves_into_impl(vec4 p, move_list &out) const;
+ 
+     template<bool C>
+     generator<vec4> gen_board_move_impl(vec4 p0) const &;
+@@ -63,11 +66,20 @@ private:
+         - `BOTH` means both of the above
+      */
+     enum class axesmode {ORTHOGONAL, DIAGONAL, BOTH};
+-    template<bool C, axesmode TL, axesmode XY>
+-    void gen_compound_moves(vec4 p, std::map<vec4, bitboard_t> &result) const;
++    // Map: std::map<vec4, bitboard_t>, or anything with the same operator[] and ordered iteration.
++    template<bool C, axesmode TL, axesmode XY, typename Map>
++    void gen_compound_moves(vec4 p, Map &result) const;
+ 
+     template<bool C>
+     std::vector<std::pair<vec4, bitboard_t>> gen_purely_sp_rook_moves(vec4 p0) const;
++    // The entries of gen_purely_sp_*_moves masked to `pieces`, without the empty ones,
++    // passed to f(tl, bitboard) in the same order instead of returned.
++    template<bool C, typename F>
++    void for_each_purely_sp_rook_move(vec4 p0, bitboard_t pieces, F &&f) const;
++    template<bool C, typename F>
++    void for_each_purely_sp_bishop_move(vec4 p0, bitboard_t pieces, F &&f) const;
++    template<bool C, typename F>
++    void for_each_purely_sp_knight_move(vec4 p0, bitboard_t pieces, F &&f) const;
+ 
+     template<bool C>
+     std::vector<std::pair<vec4, bitboard_t>> gen_purely_sp_bishop_moves(vec4 p0) const;
+@@ -121,6 +133,8 @@ public:
+     template<bool C> movegen_t gen_superphysical_moves(vec4 p) const && = delete;
+     template<bool C> movegen_t gen_moves(vec4 p) const &;
+     template<bool C> movegen_t gen_moves(vec4 p) const && = delete;
++    // Appends what gen_moves<C>(p) yields, in the same order.
++    template<bool C> void gen_moves_into(vec4 p, move_list &out) const;
+     generator<vec4> gen_piece_move(vec4 p, bool board_color) const &;
+     generator<vec4> gen_piece_move(vec4 p, bool board_color) const && = delete;
+ 
+diff --git a/src/core/state.h b/src/core/state.h
+index 1333bd0..9ff06d0 100644
+--- a/src/core/state.h
++++ b/src/core/state.h
+@@ -163,6 +163,10 @@ public:
+     std::vector<std::tuple<int,int,bool,std::string>> get_boards() const;
+     // Generators borrow this state; moving, swapping, or modifying it invalidates them.
+     generator<vec4> gen_piece_move(vec4 p) const &;
++    // Same moves as gen_piece_move, grouped by destination board.
++    void gen_piece_move_boards(vec4 p, move_list &out) const {
++        if(present.c()) m.gen_moves_into<true>(p, out); else m.gen_moves_into<false>(p, out);
++    }
+     generator<vec4> gen_piece_move(vec4 p) const && = delete;
+     std::string to_string() const;
+     std::string show_fen() const;
+diff --git a/src/engine/rollout_policy.cpp b/src/engine/rollout_policy.cpp
+index 1c7eafd..2496a0b 100644
+--- a/src/engine/rollout_policy.cpp
++++ b/src/engine/rollout_policy.cpp
+@@ -23,7 +23,8 @@ generator<moveseq> mixed_search(
+ 
+         HC hc = std::move(space.back());
+         space.pop_back();
+-        auto point = hc_info.take_point(hc, order);
++        static thread_local HC_info::workspace ws;
++        auto point = hc_info.take_point(hc, order, &ws);
+         if(!point) continue;
+         if(stop_token.stop_requested()) co_return;
+ 
+@@ -56,7 +57,7 @@ std::optional<moveseq> random_action_selection::operator()(
+     const state &s, std::stop_token stop, std::mt19937 *rng) const
+ {
+     if(stop.stop_requested()) return std::nullopt;
+-    auto [info, space] = HC_info::build_HC(s);
++    auto [info, space] = HC_info::build_HC(s, true);
+     if(stop.stop_requested()) return std::nullopt;
+     auto order = rng ? random_HC_ordering(info.get_universe(), *rng)
+                      : random_HC_ordering(info.get_universe());
+@@ -99,7 +100,7 @@ std::optional<moveseq> weighted_action_selection::operator()(
+     const state &s, std::stop_token stop, std::mt19937 *rng) const
+ {
+     if(stop.stop_requested()) return std::nullopt;
+-    auto [info, space] = HC_info::build_HC(s);
++    auto [info, space] = HC_info::build_HC(s, true);
+     if(stop.stop_requested()) return std::nullopt;
+     const float weight_temperature = get_temperature();
+     move_evaluator evaluator(info, weights);
+diff --git a/src/misc/generator.h b/src/misc/generator.h
+index b3d202c..7b96f83 100644
+--- a/src/misc/generator.h
++++ b/src/misc/generator.h
+@@ -4,6 +4,8 @@
+ // to replace std::generator since it is not supported by GCC/Clang for the moment
+ 
+ #include <coroutine>
++#include <cstddef>
++#include <new>
+ #include <concepts>
+ #include <iterator>
+ #include <optional>
+@@ -61,6 +63,39 @@ static inline std::string capture_stacktrace()
+ }
+ 
+ 
++namespace generator_detail
++{
++// Coroutine frames are freed and allocated again thousands of times per search.
++// Keep freed frames per thread and size class instead of returning them to malloc.
++struct frame_pool
++{
++    static constexpr std::size_t granule = 64, classes = 64;
++    void *free_list[classes] = {};
++    ~frame_pool()
++    {
++        for(void *&head : free_list)
++            while(head) { void *next = *static_cast<void **>(head); ::operator delete(head); head = next; }
++    }
++    static frame_pool &get() { static thread_local frame_pool pool; return pool; }
++};
++inline void *allocate_frame(std::size_t size)
++{
++    const std::size_t k = (size + frame_pool::granule - 1) / frame_pool::granule;
++    if(k >= frame_pool::classes) return ::operator new(size);
++    void *&head = frame_pool::get().free_list[k];
++    if(head) { void *block = head; head = *static_cast<void **>(block); return block; }
++    return ::operator new(k * frame_pool::granule);
++}
++inline void free_frame(void *block, std::size_t size) noexcept
++{
++    const std::size_t k = (size + frame_pool::granule - 1) / frame_pool::granule;
++    if(k >= frame_pool::classes) { ::operator delete(block); return; }
++    void *&head = frame_pool::get().free_list[k];
++    *static_cast<void **>(block) = head;
++    head = block;
++}
++} /* namespace generator_detail */
++
+ template<std::movable T>
+ class generator
+ {
+@@ -69,6 +104,9 @@ public:
+     {
+         //std::exception_ptr exception_;
+         std::optional<T> current_value;
++
++        static void *operator new(std::size_t size) { return generator_detail::allocate_frame(size); }
++        static void operator delete(void *block, std::size_t size) noexcept { generator_detail::free_frame(block, size); }
+         
+         generator<T> get_return_object() noexcept
+         {
+diff --git a/src/misc/integer_set.cpp b/src/misc/integer_set.cpp
+index bf93f96..11ec161 100644
+--- a/src/misc/integer_set.cpp
++++ b/src/misc/integer_set.cpp
+@@ -1,16 +1,6 @@
+ #include "integer_set.h"
+ #include <sstream>
+ 
+-bool integer_set::contains(value_type value) const noexcept
+-{
+-    size_t block_index = value >> block_shift;
+-    size_t bit_index = value & block_mask;
+-    if(block_index >= block_count())
+-    {
+-        return false;
+-    }
+-    return block_at(block_index) & (static_cast<block_t>(1) << bit_index);
+-}
+ 
+ bool integer_set::empty() const noexcept
+ {
+diff --git a/src/misc/integer_set.h b/src/misc/integer_set.h
+index 03aa8a2..e9fc12b 100644
+--- a/src/misc/integer_set.h
++++ b/src/misc/integer_set.h
+@@ -189,7 +189,22 @@ public:
+     [[nodiscard]] bool contains(value_type value) const noexcept;
+     [[nodiscard]] bool empty() const noexcept;
+     [[nodiscard]] size_type size() const noexcept;
++    // Append the members in increasing order, as iteration gives them.
++    void append_to(std::vector<index_t> &out) const
++    {
++        const size_t blocks = block_count();
++        for(size_t k = 0; k < blocks; k++)
++            for(block_t bits = block_at(k); bits; bits &= bits - 1)
++                out.push_back(static_cast<index_t>((k << block_shift) + std::countr_zero(bits)));
++    }
+     [[nodiscard]] bool intersects(const integer_set &other) const noexcept;
++    [[nodiscard]] size_type intersection_size(const integer_set &other) const noexcept
++    {
++        size_type count = std::popcount(first_block & other.first_block);
++        const size_t n = std::min(remaining_blocks.size(), other.remaining_blocks.size());
++        for(size_t i = 0; i < n; i++) count += std::popcount(remaining_blocks[i] & other.remaining_blocks[i]);
++        return count;
++    }
+     [[nodiscard]] bool is_subset_of(const integer_set &other) const noexcept;
+ 
+     // Visit common values in ascending order without allocating an intersection.
+@@ -297,6 +312,14 @@ constexpr integer_set integer_set::transform(UnaryOp op) const
+     return result;
+ }
+ 
++inline bool integer_set::contains(value_type value) const noexcept
++{
++    const size_t block_index = value >> block_shift;
++    const block_t bit = static_cast<block_t>(1) << (value & block_mask);
++    if(block_index == 0) return first_block & bit;
++    return block_index <= remaining_blocks.size() && (remaining_blocks[block_index - 1] & bit);
++}
++
+ inline constexpr integer_set::integer_set(std::initializer_list<value_type> values)
+ {
+     for(value_type value : values)
+diff --git a/src/misc/ordering.cpp b/src/misc/ordering.cpp
+index 65cae8c..7ee513e 100644
+--- a/src/misc/ordering.cpp
++++ b/src/misc/ordering.cpp
+@@ -1,16 +1,34 @@
+ #include "ordering.h"
+ #include <cassert>
+ 
++namespace {
++// Spare storage of finished random orderings, reused to avoid allocations.
++thread_local std::vector<std::vector<std::vector<index_t>>> random_ordering_pool;
++} /* anonymous namespace */
++
+ random_HC_ordering::random_HC_ordering(const HC &hc, std::mt19937 &rng)
+ {
++    if(!random_ordering_pool.empty())
++    {
++        orderings = std::move(random_ordering_pool.back());
++        random_ordering_pool.pop_back();
++    }
+     orderings.resize(hc.dimension());
+     for(index_t n = 0; n < hc.dimension(); n++)
+     {
+-        orderings[n].assign(hc[n].begin(), hc[n].end());
++        orderings[n].clear();
++        orderings[n].reserve(hc[n].size());
++        hc[n].append_to(orderings[n]);
+         std::shuffle(orderings[n].begin(), orderings[n].end(), rng);
+     }
+ }
+ 
++random_HC_ordering::~random_HC_ordering()
++{
++    if(!orderings.empty() && random_ordering_pool.size() < 4)
++        random_ordering_pool.push_back(std::move(orderings));
++}
++
+ scored_HC_ordering::scored_HC_ordering(const HC &hc, const std::vector<std::vector<float>> &scores, std::mt19937 &rng)
+ {
+     assert(hc.dimension() == scores.size());
+diff --git a/src/misc/ordering.h b/src/misc/ordering.h
+index 60641b6..39cf722 100644
+--- a/src/misc/ordering.h
++++ b/src/misc/ordering.h
+@@ -159,6 +159,12 @@ public:
+     {}
+ 
+     random_HC_ordering(const HC &hc, std::mt19937 &rng);
++    // The per-axis vectors go back to a per-thread pool for the next ordering.
++    ~random_HC_ordering();
++    random_HC_ordering(random_HC_ordering &&) noexcept = default;
++    random_HC_ordering &operator=(random_HC_ordering &&) noexcept = default;
++    random_HC_ordering(const random_HC_ordering &) = default;
++    random_HC_ordering &operator=(const random_HC_ordering &) = default;
+     using base::operator();
+ 
+     // Shuffle candidates independently of the precomputed per-axis order.
