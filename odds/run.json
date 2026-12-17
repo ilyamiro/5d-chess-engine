@@ -1,1 +1,1 @@
-{"name": "F1", "engine": "ftxi", "mode": "mcts", "movetime": 100, "lines": 23000, "shards": 40}
+{"name": "F2", "engine": "ftxi", "mode": "mcts", "movetime": 1000, "lines": 23000, "shards": 40}
