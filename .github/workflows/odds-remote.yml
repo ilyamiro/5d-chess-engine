@@ -1,6 +1,6 @@
 # Games that start with one piece missing, an engine against itself, on GitHub-hosted runners.
-# Every `run: <name>` commit on the `odds` branch plays the first `lines` lines of odds/book.g.gz
-# (cells in equal numbers) with odds/run.json's settings. Each line is played twice.
+# Every `run: <name>` commit on the `odds` branch plays the first `lines` lines of odds/<book>.g.gz
+# (run.json: "book", by default `book`; cells in equal numbers) with odds/run.json's settings. Each line is played twice.
 name: Odds remote
 
 on:
@@ -51,7 +51,7 @@ jobs:
       - run: |
           cp ftxibin/5dchess bins/
           sha256sum bins/*
-          mkdir deck && zcat odds/book.g.gz | head -n "$(jq .lines odds/run.json)" > deck/book.g
+          mkdir deck && zcat "odds/$(jq -r '.book // "book"' odds/run.json).g.gz" | head -n "$(jq .lines odds/run.json)" > deck/book.g
           cp -r bins odds/run.json deck/
       - uses: actions/upload-artifact@v4
         with:
@@ -81,6 +81,8 @@ jobs:
             cmd="$PWD/bins/kairos"; limit="--nodes $(jq .nodes run.json)"
             blend=$(jq '.blend // 75' run.json); opts="--new-option EvalBlend=$blend --base-option EvalBlend=$blend"
           fi
+          # "values": equal or chess replaces the engine's piece values (hce::values_mode).
+          export KAIROS_VALUES="$(jq -r '.values // ""' run.json)"
           awk -v n="$n" -v i="$i" 'NR % n == i' book.g > part.g
           games=$(( $(wc -l < part.g) * 2 ))
           # No new pair starts after 5 h 20 min; the deck is shuffled, so what is done is a fair sample.

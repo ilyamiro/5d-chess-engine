@@ -163,8 +163,54 @@ pub fn default_weights() -> Weights {
     w
 }
 
-/// Weights used by the alpha-beta search with `use_hce` (Texel-tuned, see bin/tune.rs).
+/// The research switch `KAIROS_VALUES`: 1 (`equal`) gives knight, bishop and rook the same values
+/// everywhere, 2 (`chess`) the values of normal chess, 1:3:3:5:9; 0 is the engine as it is.
+/// Both leave out the two fitted networks, which hold values of their own.
+pub fn values_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("KAIROS_VALUES").as_deref() {
+        Ok("equal") => 1,
+        Ok("chess") => 2,
+        Ok(x) if !x.is_empty() => panic!("KAIROS_VALUES must be equal or chess, not {x}"),
+        _ => 0,
+    })
+}
+
+/// Weights used by the alpha-beta search: the fitted ones, or with `values_mode` neutral ones.
 pub fn tuned_weights() -> Weights {
+    let mut w = fitted_weights();
+    let mode = values_mode();
+    if mode == 0 {
+        return w;
+    }
+    // Pawn, knight, bishop, rook, queen; the mean of knight, bishop and rook stays.
+    let kinds = [0, 2, 3, 4, 5];
+    for base in [fi::MAT_A, fi::MAT_I] {
+        let mean = (w[base + 2] + w[base + 3] + w[base + 4]) / 3.0;
+        if mode == 1 {
+            for k in 2..5 {
+                w[base + k] = mean;
+            }
+        } else {
+            for (k, v) in kinds.into_iter().zip([1.0, 3.0, 3.0, 5.0, 9.0]) {
+                w[base + k] = mean * 3.0 / 11.0 * v;
+            }
+        }
+    }
+    for base in [fi::CENT, fi::MOB_N] {
+        let mean = (w[base] + w[base + 1] + w[base + 2]) / 3.0;
+        w[base..base + 3].fill(mean);
+    }
+    // Terms about one kind of piece, and the standard-chess tables (`FADE`).
+    for i in [fi::TL_SLOTS_HEAVY, fi::K_KNIGHTS, fi::UNDEVELOPED, fi::F7 + 3, fi::F7 + 4] {
+        w[i] = 0.0;
+    }
+    w[fi::FADE..fi::END].fill(0.0);
+    w
+}
+
+/// Texel-tuned weights (see bin/tune.rs).
+fn fitted_weights() -> Weights {
     weights_by_name(&[
         ("mat_a_pawn", 484.2),
         ("mat_a_brawn", 150.0),
@@ -315,6 +361,14 @@ pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: 
 
 pub fn kind_value10(b: &Board, sq: i32) -> i32 {
     let z = pmask(sq);
+    let mode = values_mode();
+    if mode > 0 && b.lpawn() & z == 0 && (b.lknight() | b.lrook() | b.lbishop()) & z != 0 && b.ldragon() & z == 0 {
+        // Princesses aren't in the research games.
+        return if mode == 2 && b.lrook() & z != 0 { 50 } else if mode == 2 { 30 } else { 39 };
+    }
+    if mode == 2 && b.lrook() & b.ldragon() & z != 0 {
+        return 90;
+    }
     if b.lpawn() & z != 0 {
         10
     } else if b.lknight() & z != 0 {

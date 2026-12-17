@@ -977,6 +977,13 @@ fn mate_proven(best: i32, best_proven: bool, all_proven: bool) -> bool {
 /// Static piece values for capture ordering (MVV-LVA).
 #[inline]
 fn piece_value(pc: Piece) -> i32 {
+    match (hce::values_mode(), pc) {
+        (1, KNIGHT_W | BISHOP_W | ROOK_W) => return 393,
+        (2, KNIGHT_W | BISHOP_W) => return 300,
+        (2, ROOK_W) => return 500,
+        (2, QUEEN_W) => return 900,
+        _ => {}
+    }
     match pc {
         PAWN_W => 100,
         BRAWN_W => 150,
@@ -1484,7 +1491,7 @@ impl AlphaBeta {
             return e.eval;
         }
         // The network's share of the evaluation (`EvalBlend`), at full strength with one loaded.
-        let blend = if self.skill_level == 8 && self.nnue.is_some() { self.nnue_blend } else { 0 };
+        let blend = if self.skill_level == 8 && self.nnue.is_some() && hce::values_mode() == 0 { self.nnue_blend } else { 0 };
         // The handcrafted counts: for the handcrafted evaluation, or a network that reads them.
         let sd = (blend < 100 || self.nnue.as_ref().is_some_and(|m| m.use_dense)).then(|| hce::sides_with(s, &mut *self.terms));
         let nn = match &self.nnue {
@@ -1521,7 +1528,7 @@ impl AlphaBeta {
         let spatial = if self.skill_level < 8 { Some(super::skill::spatial_score(&f, &self.hce, s.get_present().1)) } else { None };
         let chess = if hce::CHESS_IN_NET { [0; hce::NF] } else { hce::split_chess(&mut f) };
         let base = hce::score(&f, &self.hce, s.get_present().1);
-        let v = match super::evalnet::embedded() {
+        let v = match super::evalnet::embedded().filter(|_| hce::values_mode() == 0) {
             Some(net) => base + net.residual(&super::evalnet::inputs_from(sd, s, base)),
             None => base,
         };
