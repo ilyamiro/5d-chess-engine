@@ -1,4 +1,4 @@
-# Games that start with one piece missing, kairos against itself, on GitHub-hosted runners.
+# Games that start with one piece missing, an engine against itself, on GitHub-hosted runners.
 # Every `run: <name>` commit on the `odds` branch plays the first `lines` lines of odds/book.g.gz
 # (cells in equal numbers) with odds/run.json's settings. Each line is played twice.
 name: Odds remote
@@ -13,6 +13,8 @@ permissions:
 env:
   # Shards run on other machines than the build job: no `native`.
   RUSTFLAGS: -C target-cpu=x86-64-v3
+  # The second engine (run.json: "engine": "ftxi"), https://github.com/ftxi/5dchess_engine.
+  FTXI_REF: 664277d
 
 jobs:
   build:
@@ -34,7 +36,20 @@ jobs:
         run: |
           cargo build --release --bin sprt --bin kairos
           mkdir -p bins && cp target/release/sprt target/release/kairos bins/
+      - id: ftxi
+        uses: actions/cache@v4
+        with:
+          path: ftxibin
+          key: ftxi-${{ env.FTXI_REF }}-v3
+      - if: steps.ftxi.outputs.cache-hit != 'true'
+        run: |
+          git clone -q https://github.com/ftxi/5dchess_engine ../ftxi && git -C ../ftxi checkout -q "$FTXI_REF"
+          cmake -S ../ftxi -B ../ftxi/build -DENGINE=ON -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CXX_COMPILER=g++-14 -DCMAKE_CXX_FLAGS="-march=x86-64-v3"
+          cmake --build ../ftxi/build --parallel
+          mkdir -p ftxibin && cp ../ftxi/build/5dchess ftxibin/5dchess
       - run: |
+          cp ftxibin/5dchess bins/
           sha256sum bins/*
           mkdir deck && zcat odds/book.g.gz | head -n "$(jq .lines odds/run.json)" > deck/book.g
           cp -r bins odds/run.json deck/
@@ -59,14 +74,18 @@ jobs:
       - name: Play
         run: |
           chmod +x bins/*
-          i=${{ matrix.shard }}; n=$(jq .shards run.json); nodes=$(jq .nodes run.json)
-          blend=$(jq '.blend // 75' run.json)
+          i=${{ matrix.shard }}; n=$(jq .shards run.json)
+          if [ "$(jq -r '.engine // "kairos"' run.json)" = ftxi ]; then
+            cmd="$PWD/bins/5dchess $(jq -r .mode run.json)"; limit="--movetime $(jq .movetime run.json)"; opts=""
+          else
+            cmd="$PWD/bins/kairos"; limit="--nodes $(jq .nodes run.json)"
+            blend=$(jq '.blend // 75' run.json); opts="--new-option EvalBlend=$blend --base-option EvalBlend=$blend"
+          fi
           awk -v n="$n" -v i="$i" 'NR % n == i' book.g > part.g
           games=$(( $(wc -l < part.g) * 2 ))
           # No new pair starts after 5 h 20 min; the deck is shuffled, so what is done is a fair sample.
-          ./bins/sprt --new "$PWD/bins/kairos" --base "$PWD/bins/kairos" \
-            --new-option "EvalBlend=$blend" --base-option "EvalBlend=$blend" \
-            --book part.g --unpaired --nodes "$nodes" --concurrency "$(nproc)" --compact \
+          ./bins/sprt --new "$cmd" --base "$cmd" $opts \
+            --book part.g --unpaired $limit --concurrency "$(nproc)" --compact \
             --seed "$(( i + 1 ))" --min-games "$games" --max-games "$games" --max-seconds 19200 \
             --games-out "odds_$i.jsonl" | tail -4
           echo "asked for $games games, played $(wc -l < "odds_$i.jsonl")"
