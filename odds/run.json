@@ -1,1 +1,1 @@
-{"name": "M2", "book": "mid", "nodes": 100000, "lines": 10179, "shards": 40}
+{"name": "F2b", "engine": "ftxi", "mode": "mcts", "movetime": 1000, "book": "ftxi_rest", "lines": 9827, "shards": 40}
