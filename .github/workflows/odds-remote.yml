@@ -1,0 +1,79 @@
+# Games that start with one piece missing, kairos against itself, on GitHub-hosted runners.
+# Every `run: <name>` commit on the `odds` branch plays the first `lines` lines of odds/book.g.gz
+# (cells in equal numbers) with odds/run.json's settings. Each line is played twice.
+name: Odds remote
+
+on:
+  push:
+    branches: [odds]
+
+permissions:
+  contents: read
+
+env:
+  # Shards run on other machines than the build job: no `native`.
+  RUSTFLAGS: -C target-cpu=x86-64-v3
+
+jobs:
+  build:
+    if: "startsWith(github.event.head_commit.message, 'run: ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      shards: ${{ steps.cfg.outputs.shards }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: cfg
+        run: echo "shards=$(jq -c '[range(.shards)]' odds/run.json)" >> "$GITHUB_OUTPUT"
+      - id: bins
+        uses: actions/cache@v4
+        with:
+          path: bins
+          key: odds-bins-${{ hashFiles('src/**', 'data/kairos.nnue', 'data/evalnet.bin', 'Cargo.*', 'build.rs') }}
+      - if: steps.bins.outputs.cache-hit != 'true'
+        run: |
+          cargo build --release --bin sprt --bin kairos
+          mkdir -p bins && cp target/release/sprt target/release/kairos bins/
+      - run: |
+          sha256sum bins/*
+          mkdir deck && zcat odds/book.g.gz | head -n "$(jq .lines odds/run.json)" > deck/book.g
+          cp -r bins odds/run.json deck/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deck
+          path: deck/
+          retention-days: 3
+
+  play:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJson(needs.build.outputs.shards) }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: deck
+      - name: Play
+        run: |
+          chmod +x bins/*
+          i=${{ matrix.shard }}; n=$(jq .shards run.json); nodes=$(jq .nodes run.json)
+          blend=$(jq '.blend // 75' run.json)
+          awk -v n="$n" -v i="$i" 'NR % n == i' book.g > part.g
+          games=$(( $(wc -l < part.g) * 2 ))
+          # No new pair starts after 5 h 20 min; the deck is shuffled, so what is done is a fair sample.
+          ./bins/sprt --new "$PWD/bins/kairos" --base "$PWD/bins/kairos" \
+            --new-option "EvalBlend=$blend" --base-option "EvalBlend=$blend" \
+            --book part.g --unpaired --nodes "$nodes" --concurrency "$(nproc)" --compact \
+            --seed "$(( i + 1 ))" --min-games "$games" --max-games "$games" --max-seconds 19200 \
+            --games-out "odds_$i.jsonl" | tail -4
+          echo "asked for $games games, played $(wc -l < "odds_$i.jsonl")"
+          gzip "odds_$i.jsonl"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: odds-${{ matrix.shard }}
+          path: odds_*.jsonl*
+          retention-days: 14
