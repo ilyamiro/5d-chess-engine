@@ -1,1 +1,1 @@
-{"name": "F3", "engine": "ftxi", "mode": "mcts", "movetime": 1000, "lines": 23000, "shards": 40, "ftxi_patch": "ftxi_664277d_fast_v12.patch"}
+{"name": "S", "book": "swap", "nodes": 10000, "lines": 17000, "shards": 40}
