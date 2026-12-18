@@ -1,1 +1,1 @@
-{"name": "P", "book": "dpawn", "nodes": 10000, "nodes_new": 100000, "lines": 5000, "shards": 40}
+{"name": "SF", "engine": "ftxi", "mode": "mcts", "movetime": 1000, "book": "swap", "lines": 17000, "shards": 40, "ftxi_patch": "ftxi_664277d_fast_v12.patch"}
