@@ -1,1 +1,1 @@
-{"name": "S", "book": "swap", "nodes": 10000, "lines": 17000, "shards": 40}
+{"name": "P", "book": "dpawn", "nodes": 10000, "nodes_new": 100000, "lines": 5000, "shards": 40}
