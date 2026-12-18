@@ -1,1 +1,1 @@
-{"name": "S2", "book": "swap", "nodes": 100000, "lines": 17000, "shards": 60}
+{"name": "T0", "book": "even", "nodes": 10000, "lines": 2000, "shards": 10, "blend": 75, "new_env": "KAIROS_TL=zero"}
