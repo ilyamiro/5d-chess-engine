@@ -100,12 +100,14 @@ jobs:
             nn=$(jq '.nodes_new // empty' run.json); [ -n "$nn" ] && limit="$limit --nodes-new $nn"
             blend=$(jq '.blend // 75' run.json); opts="--new-option EvalBlend=$blend --base-option EvalBlend=$blend"
           fi
+          # "new_env": NEW only runs with these environment variables (research switches, src/engine/hce.rs).
+          newcmd="$cmd"; ne=$(jq -r '.new_env // ""' run.json); [ -n "$ne" ] && newcmd="env $ne $cmd"
           # "values": equal or chess replaces the engine's piece values (hce::values_mode).
           export KAIROS_VALUES="$(jq -r '.values // ""' run.json)"
           awk -v n="$n" -v i="$i" 'NR % n == i' book.g > part.g
           games=$(( $(wc -l < part.g) * 2 ))
           # No new pair starts after 5 h 20 min; the deck is shuffled, so what is done is a fair sample.
-          ./bins/sprt --new "$cmd" --base "$cmd" $opts \
+          ./bins/sprt --new "$newcmd" --base "$cmd" $opts \
             --book part.g --unpaired $limit --concurrency "$(nproc)" --compact \
             --seed "$(( i + 1 ))" --min-games "$games" --max-games "$games" --max-seconds 19200 \
             --games-out "odds_$i.jsonl" | tail -4
