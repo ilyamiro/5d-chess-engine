@@ -1,1 +1,1 @@
-{"name": "DC", "book": "dpawn", "nodes": 10000, "blend": 0, "lines": 5000, "shards": 40}
+{"name": "DN", "book": "dpawn", "nodes": 10000, "blend": 0, "eval": "nomob", "lines": 5000, "shards": 40}
