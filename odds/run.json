@@ -1,1 +1,1 @@
-{"name": "DX", "engine": "mixed", "mode": "mcts", "movetime": 1000, "ftxi_patch": "ftxi_664277d_fast_v12.patch", "book": "dpawn", "nodes": 50, "lines": 5000, "shards": 40}
+{"name": "DK", "book": "dpawn", "nodes": 50, "lines": 5000, "shards": 20}
