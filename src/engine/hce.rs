@@ -176,35 +176,9 @@ pub fn values_mode() -> u8 {
     })
 }
 
-/// The research switches for two engine tests, read once from the environment:
-/// `KAIROS_TL=zero` sets the four timeline-slot weights to zero (`tuned_weights`), and
-/// `KAIROS_MAT=average` divides the material on active boards by the number of active
-/// timelines instead of adding it up (`linear`). Unset, the engine is as it is.
-pub fn research_switches() -> (bool, bool) {
-    static SW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
-    *SW.get_or_init(|| {
-        let tl = match std::env::var("KAIROS_TL").as_deref() {
-            Ok("zero") => true,
-            Ok(x) if !x.is_empty() => panic!("KAIROS_TL must be zero, not {x}"),
-            _ => false,
-        };
-        let avg = match std::env::var("KAIROS_MAT").as_deref() {
-            Ok("average") => true,
-            Ok(x) if !x.is_empty() => panic!("KAIROS_MAT must be average, not {x}"),
-            _ => false,
-        };
-        (tl, avg)
-    })
-}
-
 /// Weights used by the alpha-beta search: the fitted ones, or with `values_mode` neutral ones.
 pub fn tuned_weights() -> Weights {
     let mut w = fitted_weights();
-    if research_switches().0 {
-        for i in [fi::TL_SLOTS, fi::TL_SLOTS_HEAVY, fi::TL_SLOTS_THREAT, fi::TL_SLOTS_STM] {
-            w[i] = 0.0;
-        }
-    }
     let mode = values_mode();
     if mode == 0 {
         return w;
@@ -1688,14 +1662,6 @@ pub fn linear(f: &Features, w: &Weights) -> f32 {
     let mut acc = 0f32;
     for i in 0..fi::CH {
         acc += w[i] * f[i] as f32;
-    }
-    if research_switches().1 {
-        // Material on the active boards as an average over the active timelines, not a sum.
-        let mut mat = 0f32;
-        for i in fi::MAT_A..fi::MAT_A + 10 {
-            mat += w[i] * f[i] as f32;
-        }
-        acc -= mat * (1.0 - 1.0 / f[fi::ACTIVE_LINES].max(1) as f32);
     }
     acc + chess_linear(f, w)
 }
