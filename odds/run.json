@@ -1,1 +1,1 @@
-{"name": "DN", "book": "dpawn", "nodes": 10000, "blend": 0, "eval": "nomob", "lines": 5000, "shards": 40}
+{"name": "DNX", "book": "dpawn", "nodes": 10000, "blend": 0, "new_env": "KAIROS_EVAL=nomob", "lines": 5000, "shards": 40}
