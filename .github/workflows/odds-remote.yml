@@ -92,7 +92,8 @@ jobs:
         run: |
           chmod +x bins/*
           i=${{ matrix.shard }}; n=$(jq .shards run.json)
-          if [ "$(jq -r '.engine // "kairos"' run.json)" = ftxi ]; then
+          eng=$(jq -r '.engine // "kairos"' run.json); basego=()
+          if [ "$eng" = ftxi ]; then
             cmd="$PWD/bins/5dchess $(jq -r .mode run.json)"; limit="--movetime $(jq .movetime run.json)"; opts=""
           else
             cmd="$PWD/bins/kairos"; limit="--nodes $(jq .nodes run.json)"
@@ -100,14 +101,22 @@ jobs:
             nn=$(jq '.nodes_new // empty' run.json); [ -n "$nn" ] && limit="$limit --nodes-new $nn"
             blend=$(jq '.blend // 75' run.json); opts="--new-option EvalBlend=$blend --base-option EvalBlend=$blend"
           fi
+          basecmd="$cmd"
+          # "engine": "mixed": NEW is Kairos as above, BASE is ftxi ("mode", "movetime" ms per move).
+          if [ "$eng" = mixed ]; then
+            basecmd="$PWD/bins/5dchess $(jq -r .mode run.json)"; opts="--new-option EvalBlend=$blend"
+            basego=(--base-go "go movetime $(jq .movetime run.json)")
+          fi
           # "new_env": NEW only runs with these environment variables (research switches, src/engine/hce.rs).
           newcmd="$cmd"; ne=$(jq -r '.new_env // ""' run.json); [ -n "$ne" ] && newcmd="env $ne $cmd"
+          # "eval": both Kairos sides run with KAIROS_EVAL (material or nomob, hce::eval_switch).
+          export KAIROS_EVAL="$(jq -r '.eval // ""' run.json)"
           # "values": equal or chess replaces the engine's piece values (hce::values_mode).
           export KAIROS_VALUES="$(jq -r '.values // ""' run.json)"
           awk -v n="$n" -v i="$i" 'NR % n == i' book.g > part.g
           games=$(( $(wc -l < part.g) * 2 ))
           # No new pair starts after 5 h 20 min; the deck is shuffled, so what is done is a fair sample.
-          ./bins/sprt --new "$newcmd" --base "$cmd" $opts \
+          ./bins/sprt --new "$newcmd" --base "$basecmd" "${basego[@]}" $opts \
             --book part.g --unpaired $limit --concurrency "$(nproc)" --compact \
             --seed "$(( i + 1 ))" --min-games "$games" --max-games "$games" --max-seconds 19200 \
             --games-out "odds_$i.jsonl" | tail -4

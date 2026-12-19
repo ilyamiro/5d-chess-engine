@@ -198,7 +198,34 @@ pub fn research_switches() -> (bool, bool) {
 }
 
 /// Weights used by the alpha-beta search: the fitted ones, or with `values_mode` neutral ones.
+/// `KAIROS_EVAL=material` keeps only the material terms (`mat_a_*`, `mat_i_*`) and sets every
+/// other weight to zero; `KAIROS_EVAL=nomob` sets the mobility terms (`mob_*`, `ch_mob`) to zero.
+/// Unset, the engine is as it is (the d-Pawn runs, data/odds_dpawn/PROTOCOL_DP.md).
+pub fn eval_switch() -> u8 {
+    static SW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *SW.get_or_init(|| match std::env::var("KAIROS_EVAL").as_deref() {
+        Ok("material") => 1,
+        Ok("nomob") => 2,
+        Ok(x) if !x.is_empty() => panic!("KAIROS_EVAL must be material or nomob, not {x}"),
+        _ => 0,
+    })
+}
+
 pub fn tuned_weights() -> Weights {
+    let mut w = valued_weights();
+    match eval_switch() {
+        1 => w[fi::MAT_I + 10..].fill(0.0),
+        2 => {
+            for n in ["mob_knight", "mob_bishop", "mob_rook", "mob_queen", "mob_king", "ch_mob"] {
+                w[FEATURE_NAMES.iter().position(|x| *x == n).unwrap()] = 0.0;
+            }
+        }
+        _ => {}
+    }
+    w
+}
+
+fn valued_weights() -> Weights {
     let mut w = fitted_weights();
     if research_switches().0 {
         for i in [fi::TL_SLOTS, fi::TL_SLOTS_HEAVY, fi::TL_SLOTS_THREAT, fi::TL_SLOTS_STM] {
