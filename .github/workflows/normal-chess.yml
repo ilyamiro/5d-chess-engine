@@ -19,7 +19,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - id: p
-        run: echo "jobs=$(jq -c '[.[] | . as $r | range(.shards) | $r + {shard: .}]' odds/normal/runs.json)" >> "$GITHUB_OUTPUT"
+        run: |
+          echo "jobs=$(jq -c '[.[] | . as $r | range(.shards) | $r + {shard: .}]' odds/normal/runs.json)" >> "$GITHUB_OUTPUT"
 
   play:
     needs: plan
@@ -39,7 +40,7 @@ jobs:
           mkdir sf && tar xzf sf.tar.gz -C sf
           cp "$(find sf -type f -name 'stockfish*' -size +5M | head -1)" stockfish && chmod +x stockfish
           # The same searches as the copy that chose the openings.
-          ./stockfish bench 2>&1 | grep "Nodes searched" | tee /dev/stderr | grep -q 2497913
+          ./stockfish bench > bench.txt 2>&1; grep "Nodes searched" bench.txt; grep -q "Nodes searched.*2497913" bench.txt
       - name: Play
         run: |
           python3 odds/normal/normal_chess.py play ./stockfish "odds/normal/${{ matrix.run.book }}.g.gz" \
