@@ -163,8 +163,123 @@ pub fn default_weights() -> Weights {
     w
 }
 
-/// Weights used by the alpha-beta search with `use_hce` (Texel-tuned, see bin/tune.rs).
+/// The research switch `KAIROS_VALUES`: 1 (`equal`) gives knight, bishop and rook the same values
+/// everywhere, 2 (`chess`) the values of normal chess, 1:3:3:5:9; 0 is the engine as it is.
+/// 3 is a list of five values for pawn, knight, bishop, rook and queen, such as `1,3,3,5,9`.
+/// Both leave out the two fitted networks, which hold values of their own.
+pub fn values_mode() -> u8 {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("KAIROS_VALUES").as_deref() {
+        Ok("equal") => 1,
+        Ok("chess") => 2,
+        Ok(x) if x.contains(',') => 3,
+        Ok(x) if !x.is_empty() => panic!("KAIROS_VALUES must be equal, chess or five values, not {x}"),
+        _ => 0,
+    })
+}
+
+/// The five values of `values_mode` 2 and 3.
+pub fn listed_values() -> [f64; 5] {
+    static LIST: std::sync::OnceLock<[f64; 5]> = std::sync::OnceLock::new();
+    *LIST.get_or_init(|| match values_mode() {
+        3 => {
+            let v: Vec<f64> = std::env::var("KAIROS_VALUES").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+            v.try_into().expect("KAIROS_VALUES needs five values")
+        }
+        _ => [1.0, 3.0, 3.0, 5.0, 9.0],
+    })
+}
+
+/// The research switches for two engine tests, read once from the environment:
+/// `KAIROS_TL=zero` sets the four timeline-slot weights to zero (`tuned_weights`), and
+/// `KAIROS_MAT=average` divides the material on active boards by the number of active
+/// timelines instead of adding it up (`linear`). Unset, the engine is as it is.
+pub fn research_switches() -> (bool, bool) {
+    static SW: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    *SW.get_or_init(|| {
+        let tl = match std::env::var("KAIROS_TL").as_deref() {
+            Ok("zero") => true,
+            Ok(x) if !x.is_empty() => panic!("KAIROS_TL must be zero, not {x}"),
+            _ => false,
+        };
+        let avg = match std::env::var("KAIROS_MAT").as_deref() {
+            Ok("average") => true,
+            Ok(x) if !x.is_empty() => panic!("KAIROS_MAT must be average, not {x}"),
+            _ => false,
+        };
+        (tl, avg)
+    })
+}
+
+/// Weights used by the alpha-beta search: the fitted ones, or with `values_mode` neutral ones.
+/// `KAIROS_EVAL=material` keeps only the material terms (`mat_a_*`, `mat_i_*`) and sets every
+/// other weight to zero; `KAIROS_EVAL=nomob` sets the mobility terms (`mob_*`, `ch_mob`) to zero.
+/// Unset, the engine is as it is (the d-Pawn runs, data/odds_dpawn/PROTOCOL_DP.md).
+pub fn eval_switch() -> u8 {
+    static SW: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *SW.get_or_init(|| match std::env::var("KAIROS_EVAL").as_deref() {
+        Ok("material") => 1,
+        Ok("nomob") => 2,
+        Ok(x) if !x.is_empty() => panic!("KAIROS_EVAL must be material or nomob, not {x}"),
+        _ => 0,
+    })
+}
+
 pub fn tuned_weights() -> Weights {
+    let mut w = valued_weights();
+    match eval_switch() {
+        1 => w[fi::MAT_I + 10..].fill(0.0),
+        2 => {
+            for n in ["mob_knight", "mob_bishop", "mob_rook", "mob_queen", "mob_king", "ch_mob"] {
+                w[FEATURE_NAMES.iter().position(|x| *x == n).unwrap()] = 0.0;
+            }
+        }
+        _ => {}
+    }
+    w
+}
+
+fn valued_weights() -> Weights {
+    let mut w = fitted_weights();
+    if research_switches().0 {
+        for i in [fi::TL_SLOTS, fi::TL_SLOTS_HEAVY, fi::TL_SLOTS_THREAT, fi::TL_SLOTS_STM] {
+            w[i] = 0.0;
+        }
+    }
+    let mode = values_mode();
+    if mode == 0 {
+        return w;
+    }
+    // Pawn, knight, bishop, rook, queen; the mean of knight, bishop and rook stays.
+    let kinds = [0, 2, 3, 4, 5];
+    for base in [fi::MAT_A, fi::MAT_I] {
+        let mean = (w[base + 2] + w[base + 3] + w[base + 4]) / 3.0;
+        if mode == 1 {
+            for k in 2..5 {
+                w[base + k] = mean;
+            }
+        } else {
+            let list = listed_values();
+            let sum = list[1] + list[2] + list[3];
+            for (k, v) in kinds.into_iter().zip(list) {
+                w[base + k] = (mean as f64 * 3.0 / sum * v) as _;
+            }
+        }
+    }
+    for base in [fi::CENT, fi::MOB_N] {
+        let mean = (w[base] + w[base + 1] + w[base + 2]) / 3.0;
+        w[base..base + 3].fill(mean);
+    }
+    // Terms about one kind of piece, and the standard-chess tables (`FADE`).
+    for i in [fi::TL_SLOTS_HEAVY, fi::K_KNIGHTS, fi::UNDEVELOPED, fi::F7 + 3, fi::F7 + 4] {
+        w[i] = 0.0;
+    }
+    w[fi::FADE..fi::END].fill(0.0);
+    w
+}
+
+/// Texel-tuned weights (see bin/tune.rs).
+fn fitted_weights() -> Weights {
     weights_by_name(&[
         ("mat_a_pawn", 484.2),
         ("mat_a_brawn", 150.0),
@@ -315,6 +430,28 @@ pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: 
 
 pub fn kind_value10(b: &Board, sq: i32) -> i32 {
     let z = pmask(sq);
+    let mode = values_mode();
+    if mode == 3 {
+        let ten = |k: usize| (listed_values()[k] * 10.0).round() as i32;
+        if b.lpawn() & z != 0 {
+            return ten(0);
+        } else if b.lrook() & b.ldragon() & z != 0 {
+            return ten(4);
+        } else if b.ldragon() & z == 0 && b.lknight() & z != 0 {
+            return ten(1);
+        } else if b.ldragon() & z == 0 && b.lbishop() & z != 0 {
+            return ten(2);
+        } else if b.ldragon() & z == 0 && b.lrook() & z != 0 {
+            return ten(3);
+        }
+    }
+    if mode > 0 && b.lpawn() & z == 0 && (b.lknight() | b.lrook() | b.lbishop()) & z != 0 && b.ldragon() & z == 0 {
+        // Princesses aren't in the research games.
+        return if mode == 2 && b.lrook() & z != 0 { 50 } else if mode == 2 { 30 } else { 39 };
+    }
+    if mode == 2 && b.lrook() & b.ldragon() & z != 0 {
+        return 90;
+    }
     if b.lpawn() & z != 0 {
         10
     } else if b.lknight() & z != 0 {
@@ -1608,6 +1745,14 @@ pub fn linear(f: &Features, w: &Weights) -> f32 {
     let mut acc = 0f32;
     for i in 0..fi::CH {
         acc += w[i] * f[i] as f32;
+    }
+    if research_switches().1 {
+        // Material on the active boards as an average over the active timelines, not a sum.
+        let mut mat = 0f32;
+        for i in fi::MAT_A..fi::MAT_A + 10 {
+            mat += w[i] * f[i] as f32;
+        }
+        acc -= mat * (1.0 - 1.0 / f[fi::ACTIVE_LINES].max(1) as f32);
     }
     acc + chess_linear(f, w)
 }
