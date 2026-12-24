@@ -407,10 +407,6 @@ struct Config {
     /// Fixed-node self-play (--nodes N --unpaired): each search gets N +-15% nodes, so games
     /// from the same opening still diverge.
     jitter_nodes: Option<u64>,
-    /// NEW's own node count in fixed-node self-play (--nodes-new N, needs --nodes): odds of search.
-    jitter_nodes_new: Option<u64>,
-    /// BASE's own `go` line (--base-go "go movetime 1000"): a second engine with another limit.
-    base_go: Option<String>,
     /// Clock games (`--tc base+inc[/dD][/tT]`, seconds).
     clock: Option<Clock>,
     /// NEW's own clock in a time-odds game (`--tc-new`, same format; needs `--tc`): teacher games
@@ -746,11 +742,8 @@ fn play_game(cfg: &Config, procs: &mut [Option<Proc>; 2], op: &Opening, new_firs
                 let (w, b) = if player { (1 - side, side) } else { (side, 1 - side) };
                 Clock::go_pair(&c[w], clock[w], &c[b], clock[b])
             }
-            None if side == 1 && cfg.base_go.is_some() => cfg.base_go.clone().unwrap(),
             None => match cfg.jitter_nodes {
                 Some(n) => {
-                    // side 0 is NEW
-                    let n = if side == 0 { cfg.jitter_nodes_new.unwrap_or(n) } else { n };
                     let mut x = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
                         ^ (prog.actions as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
                     x ^= x >> 33;
@@ -931,11 +924,9 @@ fn main() {
         base_options: args_all(&args, "--base-option"),
         go: go.clone(),
         jitter_nodes: if unpaired && clock.is_none() { arg(&args, "--nodes").and_then(|v| v.parse().ok()) } else { None },
-        jitter_nodes_new: if unpaired && clock.is_none() { arg(&args, "--nodes-new").and_then(|v| v.parse().ok()) } else { None },
-        base_go: arg(&args, "--base-go"),
         clock,
         clock_new,
-        timeout:Duration::from_millis(budget_ms * 4 + 10000),
+        timeout: Duration::from_millis(budget_ms * 4 + 10000),
         max_actions,
     };
     let lower = (beta / (1.0 - alpha)).ln();

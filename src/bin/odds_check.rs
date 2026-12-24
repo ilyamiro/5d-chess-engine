@@ -1,9 +1,8 @@
 //! Checks opening files ("G <promo> <position> moves ..."): every action must be legal, also with
 //! respect to check, and the game must still be open. Prints the lines that pass; counts to stderr.
 //! odds_check <file.g>
-//! odds_check random <n> <seed> [board]: n different random openings of 4 actions from Turn Zero
-//! (both starting boards `board`, the normal one by default), each action drawn uniformly from the
-//! legal moves that stay on their own board.
+//! odds_check random <n> <seed>: n different random openings of 4 actions from Turn Zero, each
+//! action drawn uniformly from the legal moves that stay on their own board.
 use kairos::core::action::ExtMove;
 use kairos::core::hypercuboid::HcInfo;
 use kairos::core::promotion::PromotionOptions;
@@ -42,8 +41,8 @@ fn play(pos: &str, moves: &str) -> Result<(), String> {
 
 const STD: &str = "r*nbqk*bnr*/p*p*p*p*p*p*p*p*/8/8/8/8/P*P*P*P*P*P*P*P*/R*NBQK*BNR*";
 
-fn random(n: usize, mut st: u64, board: &str) {
-    let pos = format!("size 8x8 odd fen [{board}:0:0:b][{board}:0:1:w]");
+fn random(n: usize, mut st: u64) {
+    let pos = format!("size 8x8 odd fen [{STD}:0:0:b][{STD}:0:1:w]");
     let mut rnd = move || {
         // splitmix64
         st = st.wrapping_add(0x9E37_79B9_7F4A_7C15);
@@ -75,8 +74,8 @@ fn random(n: usize, mut st: u64, board: &str) {
 fn main() {
     let path = std::env::args().nth(1).expect("odds_check <file.g>");
     if path == "random" {
-        let a: Vec<u64> = std::env::args().skip(2).take(2).map(|x| x.parse().expect("number")).collect();
-        return random(a[0] as usize, a[1], &std::env::args().nth(4).unwrap_or(STD.into()));
+        let a: Vec<u64> = std::env::args().skip(2).map(|x| x.parse().expect("number")).collect();
+        return random(a[0] as usize, a[1]);
     }
     let (mut ok, mut bad) = (0, std::collections::BTreeMap::<String, usize>::new());
     for line in std::fs::read_to_string(&path).expect("read").lines() {
