@@ -1,1 +1,1 @@
-{"name": "DD", "book": "dpawn", "nodes": 1000000, "lines": 1250, "shards": 60}
+{"name": "VR", "book": "even", "nodes": 10000, "values": "chess", "new_env": "KAIROS_VALUES=1,4.14,4.40,2.46,15.44", "lines": 2000, "shards": 8}

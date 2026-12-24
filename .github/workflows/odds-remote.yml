@@ -1,6 +1,6 @@
 # Games that start with one piece missing, an engine against itself, on GitHub-hosted runners.
 # Every `run: <name>` commit on the `odds` branch plays the first `lines` lines of odds/<book>.g.gz
-# (run.json: "book", by default `book`; cells in equal numbers) with odds/run.json's settings. Each line is played twice.
+# (run.json: "book", by default `book`, "skip" leaves out that many lines first; cells in equal numbers) with odds/run.json's settings. Each line is played twice.
 name: Odds remote
 
 on:
@@ -68,7 +68,7 @@ jobs:
       - run: |
           cp ftxibin/5dchess* bins/
           sha256sum bins/*
-          mkdir deck && zcat "odds/$(jq -r '.book // "book"' odds/run.json).g.gz" | head -n "$(jq .lines odds/run.json)" > deck/book.g
+          mkdir deck && zcat "odds/$(jq -r '.book // "book"' odds/run.json).g.gz" | tail -n "+$(( $(jq '.skip // 0' odds/run.json) + 1 ))" | head -n "$(jq .lines odds/run.json)" > deck/book.g
           cp -r bins odds/run.json deck/
       - uses: actions/upload-artifact@v4
         with:

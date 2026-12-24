@@ -982,6 +982,10 @@ fn piece_value(pc: Piece) -> i32 {
         (2, KNIGHT_W | BISHOP_W) => return 300,
         (2, ROOK_W) => return 500,
         (2, QUEEN_W) => return 900,
+        (3, PAWN_W | KNIGHT_W | BISHOP_W | ROOK_W | QUEEN_W) => {
+            let k = [PAWN_W, KNIGHT_W, BISHOP_W, ROOK_W, QUEEN_W].iter().position(|x| *x == pc).unwrap();
+            return (hce::listed_values()[k] * 100.0).round() as i32;
+        }
         _ => {}
     }
     match pc {

@@ -165,14 +165,28 @@ pub fn default_weights() -> Weights {
 
 /// The research switch `KAIROS_VALUES`: 1 (`equal`) gives knight, bishop and rook the same values
 /// everywhere, 2 (`chess`) the values of normal chess, 1:3:3:5:9; 0 is the engine as it is.
+/// 3 is a list of five values for pawn, knight, bishop, rook and queen, such as `1,3,3,5,9`.
 /// Both leave out the two fitted networks, which hold values of their own.
 pub fn values_mode() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("KAIROS_VALUES").as_deref() {
         Ok("equal") => 1,
         Ok("chess") => 2,
-        Ok(x) if !x.is_empty() => panic!("KAIROS_VALUES must be equal or chess, not {x}"),
+        Ok(x) if x.contains(',') => 3,
+        Ok(x) if !x.is_empty() => panic!("KAIROS_VALUES must be equal, chess or five values, not {x}"),
         _ => 0,
+    })
+}
+
+/// The five values of `values_mode` 2 and 3.
+pub fn listed_values() -> [f64; 5] {
+    static LIST: std::sync::OnceLock<[f64; 5]> = std::sync::OnceLock::new();
+    *LIST.get_or_init(|| match values_mode() {
+        3 => {
+            let v: Vec<f64> = std::env::var("KAIROS_VALUES").unwrap().split(',').map(|x| x.parse().unwrap()).collect();
+            v.try_into().expect("KAIROS_VALUES needs five values")
+        }
+        _ => [1.0, 3.0, 3.0, 5.0, 9.0],
     })
 }
 
@@ -245,8 +259,10 @@ fn valued_weights() -> Weights {
                 w[base + k] = mean;
             }
         } else {
-            for (k, v) in kinds.into_iter().zip([1.0, 3.0, 3.0, 5.0, 9.0]) {
-                w[base + k] = mean * 3.0 / 11.0 * v;
+            let list = listed_values();
+            let sum = list[1] + list[2] + list[3];
+            for (k, v) in kinds.into_iter().zip(list) {
+                w[base + k] = (mean as f64 * 3.0 / sum * v) as _;
             }
         }
     }
@@ -415,6 +431,20 @@ pub(crate) fn open_rays(sq: i32, own: Bitboard, dirs: &[(i32, i32)], w: i32, h: 
 pub fn kind_value10(b: &Board, sq: i32) -> i32 {
     let z = pmask(sq);
     let mode = values_mode();
+    if mode == 3 {
+        let ten = |k: usize| (listed_values()[k] * 10.0).round() as i32;
+        if b.lpawn() & z != 0 {
+            return ten(0);
+        } else if b.lrook() & b.ldragon() & z != 0 {
+            return ten(4);
+        } else if b.ldragon() & z == 0 && b.lknight() & z != 0 {
+            return ten(1);
+        } else if b.ldragon() & z == 0 && b.lbishop() & z != 0 {
+            return ten(2);
+        } else if b.ldragon() & z == 0 && b.lrook() & z != 0 {
+            return ten(3);
+        }
+    }
     if mode > 0 && b.lpawn() & z == 0 && (b.lknight() | b.lrook() | b.lbishop()) & z != 0 && b.ldragon() & z == 0 {
         // Princesses aren't in the research games.
         return if mode == 2 && b.lrook() & z != 0 { 50 } else if mode == 2 { 30 } else { 39 };
