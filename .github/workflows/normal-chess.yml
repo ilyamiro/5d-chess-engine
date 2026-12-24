@@ -1,0 +1,51 @@
+# The missing-piece experiments in normal chess, Stockfish against itself (odds/normal/PROTOCOL.md).
+# Every `chess: <name>` commit on the `odds` branch plays the runs listed in odds/normal/runs.json.
+name: Normal chess
+
+on:
+  push:
+    branches: [odds]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: "startsWith(github.event.head_commit.message, 'chess: ')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: echo "jobs=$(jq -c '[.[] | . as $r | range(.shards) | $r + {shard: .}]' odds/normal/runs.json)" >> "$GITHUB_OUTPUT"
+
+  play:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        run: ${{ fromJson(needs.plan.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stockfish 19
+        run: |
+          pip install -q chess==1.11.2
+          curl -sSfL -o sf.tar.gz https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz
+          echo "9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f  sf.tar.gz" | sha256sum -c
+          mkdir sf && tar xzf sf.tar.gz -C sf
+          cp "$(find sf -type f -name 'stockfish*' -size +5M | head -1)" stockfish && chmod +x stockfish
+          # The same searches as the copy that chose the openings.
+          ./stockfish bench 2>&1 | grep "Nodes searched" | tee /dev/stderr | grep -q 2497913
+      - name: Play
+        run: |
+          python3 odds/normal/normal_chess.py play ./stockfish "odds/normal/${{ matrix.run.book }}.g.gz" \
+            ${{ matrix.run.nodes }} ${{ matrix.run.lines }} ${{ matrix.run.shard }} ${{ matrix.run.shards }} games.jsonl.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.run.name }}-${{ matrix.run.shard }}
+          path: games.jsonl.gz
+          retention-days: 14

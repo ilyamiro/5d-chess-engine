@@ -1,0 +1,51 @@
+[
+ {
+  "name": "pool",
+  "book": "pool",
+  "nodes": 10000,
+  "lines": 2126,
+  "shards": 8
+ },
+ {
+  "name": "N_100",
+  "book": "start",
+  "nodes": 100,
+  "lines": 23000,
+  "shards": 2
+ },
+ {
+  "name": "NS_100",
+  "book": "swap",
+  "nodes": 100,
+  "lines": 17000,
+  "shards": 2
+ },
+ {
+  "name": "N_1000",
+  "book": "start",
+  "nodes": 1000,
+  "lines": 23000,
+  "shards": 6
+ },
+ {
+  "name": "NS_1000",
+  "book": "swap",
+  "nodes": 1000,
+  "lines": 17000,
+  "shards": 4
+ },
+ {
+  "name": "N_10000",
+  "book": "start",
+  "nodes": 10000,
+  "lines": 23000,
+  "shards": 30
+ },
+ {
+  "name": "NS_10000",
+  "book": "swap",
+  "nodes": 10000,
+  "lines": 17000,
+  "shards": 24
+ }
+]
