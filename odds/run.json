@@ -1,1 +1,1 @@
-{"name": "VK", "book": "even", "nodes": 10000, "values": "chess", "new_env": "KAIROS_VALUES=1,2.76,5.12,3.12,8.13", "lines": 2000, "shards": 8}
+{"name": "VQ", "book": "even", "nodes": 10000, "values": "chess", "new_env": "KAIROS_VALUES=1,4.14,4.40,2.46,9", "lines": 2000, "shards": 8}
