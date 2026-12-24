@@ -199,11 +199,14 @@ def play(path, src, nodes, lines, i, n, out):
     cpus = os.cpu_count()
     jobs = [(path, part[k::cpus * 4], nodes, f"{i}/{n}/{k}") for k in range(cpus * 4)]
     with Pool(cpus) as p, gzip.open(out, "wt") as f:
-        done = 0
+        done = bad = 0
         for rows in p.imap_unordered(shard, [j for j in jobs if j[1]]):
             f.writelines(r + "\n" for r in rows)
             done += len(rows)
-    print(f"asked for {2 * len(part)} games, played {done}")
+            bad += sum('"reason": "protocol' in r for r in rows)
+    print(f"asked for {2 * len(part)} games, played {done}, {bad} engine errors")
+    if bad > done / 100:
+        sys.exit("more than 1% engine errors")
 
 
 def mid(d, files):

@@ -32,15 +32,22 @@ jobs:
         run: ${{ fromJson(needs.plan.outputs.jobs) }}
     steps:
       - uses: actions/checkout@v4
-      - name: Stockfish 19
+      - name: Stockfish
         run: |
           pip install -q chess==1.11.2
-          curl -sSfL -o sf.tar.gz https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-linux-x86-64-universal.tar.gz
-          echo "9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f  sf.tar.gz" | sha256sum -c
-          mkdir sf && tar xzf sf.tar.gz -C sf
+          # The same searches as the copy that was tested, by the bench count of each version.
+          if [ "${{ matrix.run.version }}" = 18 ]; then
+            url=sf_18/stockfish-ubuntu-x86-64-avx2.tar; bench=2050811
+            sum=536c0c2c0cf06450df0bfb5e876ef0d3119950703a8f143627f990c7b5417964
+          else
+            url=sf_19/stockfish-linux-x86-64-universal.tar.gz; bench=2497913
+            sum=9defc0d4e55d49c65a6d042f3e571a39fcea499ade6dbe741b53b8c65e03611f
+          fi
+          curl -sSfL -o sf.tar "https://github.com/official-stockfish/Stockfish/releases/download/$url"
+          echo "$sum  sf.tar" | sha256sum -c
+          mkdir sf && tar xf sf.tar -C sf
           cp "$(find sf -type f -name 'stockfish*' -size +5M | head -1)" stockfish && chmod +x stockfish
-          # The same searches as the copy that chose the openings.
-          ./stockfish bench > bench.txt 2>&1; grep "Nodes searched" bench.txt; grep -q "Nodes searched.*2497913" bench.txt
+          ./stockfish bench > bench.txt 2>&1; grep "Nodes searched" bench.txt; grep -q "Nodes searched.*$bench" bench.txt
       - name: Play
         run: |
           python3 odds/normal/normal_chess.py play ./stockfish "odds/normal/${{ matrix.run.book }}.g.gz" \
